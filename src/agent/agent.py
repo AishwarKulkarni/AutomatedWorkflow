@@ -8,6 +8,7 @@ from .tools import AGENT_TOOLS
 from .prompts import BASE_SYSTEM_PROMPT
 from .workflow_manager import get_workflow_catalog_prompt, read_workflow
 from automation.action_controller import ActionController
+from automation.perception import capture_screen, read_screen_ocr
 
 class AgentManager(QThread):
     """
@@ -36,6 +37,10 @@ class AgentManager(QThread):
             "ClearMessage": "Clearing message",
             "ClearTextField": "Clearing text field",
             "ToggleVoiceTyping": "Toggling voice typing",
+            "ReadWindowText": "Reading screen text",
+            "WaitForText": "Waiting for text",
+            "read_screen_ocr": "Reading screen OCR",
+            "capture_screen": "Capturing screen",
         }
         if action_name in status_map:
             return status_map[action_name]
@@ -193,6 +198,20 @@ class AgentManager(QThread):
                                     if not res.get("success", False):
                                         break
                                 result_content = json.dumps(batch_results)
+
+                            elif name == "read_screen_ocr":
+                                self.status_updated.emit("Reading screen OCR")
+                                target_app = args.get("target_app")
+                                region = args.get("region")
+                                res = read_screen_ocr(target_app=target_app, region=region, action_controller=self.action_controller)
+                                result_content = json.dumps(res)
+
+                            elif name == "capture_screen":
+                                self.status_updated.emit("Capturing screen")
+                                target_app = args.get("target_app")
+                                region = args.get("region")
+                                res = capture_screen(target_app=target_app, region=region, action_controller=self.action_controller)
+                                result_content = json.dumps(res)
 
                             else:
                                 self.status_updated.emit(f"Executing {name}" if name else "Executing tool")

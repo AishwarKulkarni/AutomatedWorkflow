@@ -2,6 +2,7 @@
 #Include controls.ahk
 #Include apps.ahk
 #Include libraries/JSON.ahk
+#Include libraries/OCR.ahk
 
 ; ─────────────────────────────────────────────────────────────────────────────
 ; agent_runner.ahk — Persistent stdin/stdout JSON command loop.

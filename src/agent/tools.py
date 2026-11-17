@@ -40,7 +40,7 @@ AGENT_TOOLS = [
                             "properties": {
                                 "action_name": {
                                     "type": "string",
-                                    "description": "Name of the AHK action to execute (e.g. 'FocusApp', 'SendShortcut', 'Paste', 'TypeText', 'CopyToClipboard').",
+                                    "description": "Name of the AHK action to execute (e.g. 'FocusApp', 'SendShortcut', 'Paste', 'TypeText', 'CopyToClipboard', 'ReadWindowText', 'WaitForText').",
                                 },
                                 "args": {
                                     "type": "array",
@@ -57,6 +57,52 @@ AGENT_TOOLS = [
                     },
                 },
                 "required": ["actions"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_screen_ocr",
+            "description": (
+                "Extract visible text from the target application window or specified region using native Windows OCR. "
+                "Use this to see what text or dialogue is currently on screen without guessing."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_app": {
+                        "type": "string",
+                        "description": "Optional target app variable name (e.g. 'App_Notepad', 'App_Brave') or 'active' for foreground window.",
+                    },
+                    "region": {
+                        "type": "string",
+                        "description": "Optional region to crop before OCR: directional percentage like 'right:35%', 'left:30%', 'top:25%', 'bottom:50%', 'chat_panel', or '[x, y, w, h]'.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "capture_screen",
+            "description": (
+                "Capture a compressed screenshot image of the target window or screen region. "
+                "Returns image dimensions and base64 encoded JPEG data to inspect non-text UI elements."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_app": {
+                        "type": "string",
+                        "description": "Optional target app variable name (e.g. 'App_Notepad', 'App_Brave') or 'active' for foreground window.",
+                    },
+                    "region": {
+                        "type": "string",
+                        "description": "Optional region: directional percent (e.g. 'right:35%', 'chat_panel') or rect '[x, y, w, h]'.",
+                    },
+                },
             },
         },
     },

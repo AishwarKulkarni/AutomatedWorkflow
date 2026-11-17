@@ -40,6 +40,8 @@ These are the available capabilities you can perform:
 - **`ClearMessage()`**: Remove the currently visible tooltip message.
 - **`ClearTextField()`**: Select-all and delete the contents of the focused text field.
 - **`ToggleVoiceTyping()`**: Toggle Windows Voice Typing (Win + H shortcut).
+- **`ReadWindowText(region)`**: Read visible text from the target window using native Windows OCR. Region can be a directional percent (e.g. `right:35%`, `left:30%`, `chat_panel`) or pixel rect `[x, y, w, h]`.
+- **`WaitForText(text, timeoutSec, region)`**: Wait until the expected text appears in the target window or region (default timeout 60s).
 
 ---
 

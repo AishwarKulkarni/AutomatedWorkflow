@@ -62,6 +62,7 @@ class AHKBridge:
         action_name: str,
         args: list[str] | None = None,
         target_app: str | None = None,
+        target_exec: str | None = None,
     ) -> dict[str, Any]:
         """
         Send a single action to AHK and return the structured result.
@@ -75,6 +76,8 @@ class AHKBridge:
         command: dict[str, Any] = {"action": action_name, "args": args}
         if target_app:
             command["target_app"] = target_app
+        if target_exec:
+            command["target_exec"] = target_exec
 
         with self._lock:
             if self._proc is None or self._proc.poll() is not None:
@@ -105,9 +108,41 @@ class AHKBridge:
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _resolve_ahk_exe() -> str:
+        """Resolve the AutoHotkey executable path dynamically."""
+        ahk_env = os.getenv("AHK_PATH")
+        if ahk_env and os.path.isfile(ahk_env):
+            return ahk_env
+
+        # Check standard PATH
+        for cand in ["AutoHotkey64.exe", "AutoHotkey.exe", "AutoHotkey32.exe"]:
+            which_match = shutil.which(cand)
+            if which_match and os.path.isfile(which_match):
+                return which_match
+
+        # Standard installation fallback paths
+        prog_files = os.getenv("ProgramFiles", "C:\\Program Files")
+        prog_files_x86 = os.getenv("ProgramFiles(x86)", "C:\\Program Files (x86)")
+        local_app_data = os.getenv("LOCALAPPDATA", "")
+        fallback_paths = [
+            os.path.join(prog_files, "AutoHotkey", "v2", "AutoHotkey64.exe"),
+            os.path.join(prog_files, "AutoHotkey", "v2", "AutoHotkey.exe"),
+            os.path.join(prog_files, "AutoHotkey", "AutoHotkey64.exe"),
+            os.path.join(prog_files, "AutoHotkey", "AutoHotkey.exe"),
+            os.path.join(prog_files_x86, "AutoHotkey", "v2", "AutoHotkey32.exe"),
+            os.path.join(prog_files_x86, "AutoHotkey", "AutoHotkey.exe"),
+            os.path.join(local_app_data, "Programs", "AutoHotkey", "v2", "AutoHotkey64.exe"),
+        ]
+        for p in fallback_paths:
+            if os.path.isfile(p):
+                return p
+
+        return ahk_env or "AutoHotkey.exe"
+
     def _spawn(self) -> None:
         """Launch the AHK subprocess."""
-        ahk_exe = os.getenv("AHK_PATH", "AutoHotkey.exe")
+        ahk_exe = self._resolve_ahk_exe()
         try:
             self._proc = subprocess.Popen(
                 [ahk_exe, self._RUNNER_PATH],

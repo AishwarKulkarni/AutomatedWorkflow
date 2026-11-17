@@ -2,16 +2,18 @@ import os
 import re
 from typing import Any
 from automation.ahk_bridge import AHKBridge
+from automation.app_locator import AppLocator, ApplicationNotFoundError
 
 class ActionController:
     """
     A deep module that encapsulates all AutoHotkey interactions.
-    Handles manifest parsing, system prompt generation, and action execution.
+    Handles manifest parsing, dynamic app resolution, system prompt generation, and action execution.
     """
     _MANIFEST_PATH = os.path.join(".agents", "context", "ahk_manifest.md")
     
-    def __init__(self):
+    def __init__(self, locator: AppLocator | None = None):
         self._ahk = AHKBridge()
+        self._locator = locator if locator is not None else AppLocator()
         self._manifest = self._load_manifest()
 
     def start(self):
@@ -48,27 +50,15 @@ class ActionController:
         if prompt_block:
             return prompt_block
             
-        # Fallback to apps parsing if no manifest block
-        available_apps = {}
-        try:
-            with open("src/automation/autohotkey/apps.ahk", "r", encoding="utf-8") as f:
-                for line in f:
-                    if line.strip().startswith("Global ") and ":=" in line:
-                        parts = line.split(":=")
-                        var_name = parts[0].replace("Global", "").strip()
-                        app_val = parts[1].strip().strip('"')
-                        available_apps[var_name] = app_val
-        except Exception:
-            pass
-        
+        # Fallback to registered targets if no manifest block
         app_list_str = "Available apps you can control (pass the exact variable name to target_app):\n"
-        for name, val in available_apps.items():
-            app_list_str += f"- {name}: '{val}'\n"
+        for name, target in self._locator.targets.items():
+            app_list_str += f"- {name}: '{target.window_title or target.name}'\n"
             
         return app_list_str
 
     def execute_action(self, action_name: str, args: list[str] | None = None, target_app: str | None = None) -> dict[str, Any]:
-        """Validates the action name and delegates to AHKBridge."""
+        """Validates the action name, dynamically resolves the target app executable, and delegates to AHKBridge."""
         valid_actions = self._manifest.get("action_names", [])
         if valid_actions and action_name not in valid_actions:
             return {
@@ -78,5 +68,17 @@ class ActionController:
                 "duration_ms": 0,
             }
         
-        return self._ahk.call(action_name, args, target_app)
+        args = args if args is not None else []
+        target_exec = None
+        if target_app:
+            target_exec = self._locator.locate(target_app)
+            if not target_exec and action_name == "FocusApp":
+                return {
+                    "success": False,
+                    "output": "",
+                    "error": f"Application '{target_app}' is not installed or could not be found on your system.",
+                    "duration_ms": 0,
+                }
+
+        return self._ahk.call(action_name, args, target_app=target_app, target_exec=target_exec)
 

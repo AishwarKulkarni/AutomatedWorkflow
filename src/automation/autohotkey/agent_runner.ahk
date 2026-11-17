@@ -69,6 +69,10 @@ loop {
             TargetExec := %execVar%
         }
     }
+    ; Allow Python to pass dynamically resolved target_exec directly
+    if (cmd.Has("target_exec") && cmd["target_exec"] != "") {
+        TargetExec := cmd["target_exec"]
+    }
 
     ; ── Dispatch action ──────────────────────────────────────────────────────
     if (!cmd.Has("action") || cmd["action"] = "") {

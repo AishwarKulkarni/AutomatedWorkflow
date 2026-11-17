@@ -47,9 +47,9 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
    - **Keyboard:** The user toggles the UI with `Ctrl+Space` and types into the notch search box.
    - **Voice:** The user presses or toggles `` ` `` (backtick). `VoiceTranscriber` records 16kHz audio via `sounddevice` and transcribes it locally using `faster-whisper`.
 2. **Catalog & Prompt Assembly:**
-   - `AgentManager` injects `BASE_SYSTEM_PROMPT` (Notch persona: plain-text conversational, no markdown formatting, addresses user as "Boss"), dynamically scans `instructions/` via `workflow_manager.py` to build the catalog, and attaches available target apps from `ActionController`.
+   - `AgentManager` runs statelessly per prompt turn: previous turns are cleared from the active LLM context (`self.history`) to eliminate stale context and token accumulation. It reinjects `BASE_SYSTEM_PROMPT` (Notch persona: plain-text conversational, no markdown formatting, addresses user as "Boss"), dynamically scans `instructions/` via `workflow_manager.py` to build the catalog, and attaches available target apps from `ActionController`. Multi-turn conversation transcripts are preserved separately in `session_history` for UI rendering and disk archiving.
 3. **LLM Invocation & Streaming:**
-   - `LLMClient` opens a streaming SSE connection to Groq API (`/chat/completions`) offering tools: `read_workflow` and `execute_actions`. HTTP 429 rate limits are retried up to three times with `Retry-After` or exponential backoff, and pending retries stop when the user cancels.
+   - `LLMClient` opens a streaming SSE connection to Groq API (`/chat/completions`) offering tools: `read_workflow` and `execute_actions`. HTTP 429 rate limits are retried up to three times with `Retry-After` or exponential backoff, and pending retries stop when the user cancels. API failures show the response message and available rate-limit headers in the expanded UI.
    - Text chunks are streamed directly to the UI chat browser and spoken aloud via `TTSManager` (`edge-tts`).
 4. **Two-Step Workflow Execution:**
    - If a request matches the app instruction catalog, the LLM first calls `read_workflow` with the guide name to retrieve app usage details.
@@ -81,12 +81,12 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
 
 - **`main.py`**: Entry point. Loads `.env`, creates `QApplication`, and displays the `Notch` window.
 - **`ui/ui.py`**:
-  - `Notch`: Frameless, always-on-top, draggable floating pill widget. Smoothly animates between collapsed state (170×60) and expanded state (460×520).
+  - `Notch`: Frameless, always-on-top, draggable floating pill widget. Smoothly animates between collapsed state (170×60) and expanded state (460×520). Voice and speech activity waves appear only while collapsed; the expanded view's microphone button turns red while recording.
   - `WaveWidget`: 60 FPS custom-painted audio wave animation for listening/processing states.
   - Integrates `VoiceTranscriber`, `TTSManager`, and `AgentManager`.
 - **`agent/`**:
-  - `agent.py` (`AgentManager`): `QThread` running the conversational loop, parsing tool calls, and coordinating execution.
-  - `llm_client.py` (`LLMClient`): Streams chat completions from Groq's API with cancellation support and bounded 429 retry handling.
+  - `agent.py` (`AgentManager`): `QThread` running the conversational loop statelessly per prompt turn, parsing tool calls, archiving transcripts without context contamination, and coordinating execution.
+  - `llm_client.py` (`LLMClient`): Streams chat completions from Groq's API with cancellation support, bounded 429 retry handling, and useful HTTP error details.
   - `tools.py` (`AGENT_TOOLS`): OpenAI-compatible tool specifications for `read_workflow` and `execute_actions`.
   - `prompts.py` (`BASE_SYSTEM_PROMPT`): Persona instructions (plain text speech, Boss styling, workflow rules).
   - `workflow_manager.py`: Parses frontmatter and steps from `instructions/*.md` and generates catalog prompts.
@@ -94,15 +94,16 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
   - `transcriber.py` (`VoiceTranscriber`): Streams microphone input via `sounddevice` and transcribes using `faster-whisper` (`base` model, `int8` CPU).
   - `tts.py` (`TTSManager`, `TTSWorker`): Generates speech using `edge-tts` (`en-US-AriaNeural`) and plays back via Qt Multimedia (`QMediaPlayer`).
 - **`automation/`**:
-  - `action_controller.py` (`ActionController`): Validates actions against `ahk_manifest.md` and provides system prompt additions.
+  - `app_locator.py` (`AppLocator`): Dynamically discovers application executables using Windows `where.exe` and environment directory fallbacks (`LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `WINDIR`), with clean error reporting when applications are missing.
+  - `action_controller.py` (`ActionController`): Validates actions against `ahk_manifest.md`, resolves target application paths via `AppLocator`, and provides system prompt additions.
   - `ahk_bridge.py` (`AHKBridge`): Manages the persistent AHK subprocess with auto-restart watchdog, mutex locking, and JSON IPC over `stdin`/`stdout`.
 - **`utils/utils.py`**:
   - `HotkeyThread`: Global hotkey listener for `Ctrl+Space` (toggle UI) and `` ` `` (voice).
   - `_steal_windows_focus`: Win32 `keybd_event` sequence ensuring Notch takes foreground focus upon activation.
 
 ### `src/automation/autohotkey/` (AHK Scripts)
-- **`agent_runner.ahk`**: Persistent daemon script reading JSON commands on `stdin` and returning JSON results on `stdout`.
-- **`apps.ahk`**: Application target titles (`WinTitle`) and executable paths, including separate `App_Antigravity` (IDE) and `App_AntigravityApp` (standalone agent app) targets.
+- **`agent_runner.ahk`**: Persistent daemon script reading JSON commands on `stdin` and returning JSON results on `stdout`, accepting dynamic `target_exec` overrides.
+- **`apps.ahk`**: Application target titles (`WinTitle`) and dynamically resolved executable paths (`App_<Name>_Exec`) using environment variables, including separate `App_Antigravity` (IDE) and `App_AntigravityApp` (standalone agent app) targets.
 - **`controls.ahk`**: Core implementation of automation actions (`FocusApp`, `SendShortcut`, `TypeText`, `CopyToClipboard`, `Paste`, `ClickAt`, `ToggleVoiceTyping`).
 - **`libraries/JSON.ahk`**: AHK v2 JSON parsing and stringifying library.
 

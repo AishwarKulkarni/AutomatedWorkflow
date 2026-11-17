@@ -81,11 +81,11 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
 
 - **`main.py`**: Entry point. Loads `.env`, creates `QApplication`, and displays the `Notch` window.
 - **`ui/ui.py`**:
-  - `Notch`: Frameless, always-on-top, draggable floating pill widget. Smoothly animates between collapsed state (170×60) and expanded state (460×520). Voice and speech activity waves appear only while collapsed; the expanded view's microphone button turns red while recording.
+  - `Notch`: Frameless, always-on-top, draggable floating pill widget. Smoothly animates between collapsed state (170×60) and expanded state (460×520). Voice and speech activity waves appear only while collapsed; the expanded view's microphone button turns red while recording. Displays lightweight visual status pills in the header bar during workflow and action execution (such as `Reading guide`, `Focusing app`, `Executing actions`) with strictly zero emojis and auto-dismisses upon completion.
   - `WaveWidget`: 60 FPS custom-painted audio wave animation for listening/processing states.
   - Integrates `VoiceTranscriber`, `TTSManager`, and `AgentManager`.
 - **`agent/`**:
-  - `agent.py` (`AgentManager`): `QThread` running the conversational loop statelessly per prompt turn, parsing tool calls, archiving transcripts without context contamination, and coordinating execution.
+  - `agent.py` (`AgentManager`): `QThread` running the conversational loop statelessly per prompt turn, parsing tool calls, emitting concise non-emoji `status_updated` signals during tool execution phases, archiving transcripts without context contamination, and coordinating execution.
   - `llm_client.py` (`LLMClient`): Streams chat completions from Groq's API with cancellation support, bounded 429 retry handling, and useful HTTP error details.
   - `tools.py` (`AGENT_TOOLS`): OpenAI-compatible tool specifications for `read_workflow` and `execute_actions`.
   - `prompts.py` (`BASE_SYSTEM_PROMPT`): Persona instructions (plain text speech, Boss styling, workflow rules).

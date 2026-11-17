@@ -4,6 +4,8 @@ import keyboard
 import datetime
 import json
 import math
+import re
+import unicodedata
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QTextBrowser, QLabel, QFrame, QGraphicsDropShadowEffect,
@@ -16,6 +18,7 @@ from automation.action_controller import ActionController
 from utils.utils import HotkeyThread, _steal_windows_focus
 from voice.transcriber import VoiceTranscriber
 from voice.tts import TTSManager
+from voice.wake_word import WakeWordListener
 # ---- Look & feel -----------------------------------------------------------
 BG = "#151517"
 BORDER = "#2A2A2D"
@@ -28,6 +31,39 @@ COLLAPSED_IDLE_WIDTH = 170
 COLLAPSED_ACTIVE_WIDTH = 180
 COLLAPSED_HEIGHT = 60
 EXPANDED_SIZE = (460, 520)
+
+STATUS_PILL_ACTIVE_STYLE = f"""
+    QLabel#StatusPill {{
+        background-color: rgba(0, 255, 127, 0.08);
+        color: {ACCENT};
+        border: 1px solid rgba(0, 255, 127, 0.25);
+        border-radius: 10px;
+        padding: 2px 10px;
+        font: 600 11px {FONT};
+    }}
+"""
+
+STATUS_PILL_DONE_STYLE = f"""
+    QLabel#StatusPill {{
+        background-color: rgba(255, 255, 255, 0.04);
+        color: {MUTED};
+        border: 1px solid #2A2A2D;
+        border-radius: 10px;
+        padding: 2px 10px;
+        font: 500 11px {FONT};
+    }}
+"""
+
+def strip_emojis(text: str) -> str:
+    """Removes all emojis and pictographs to guarantee strictly zero emojis."""
+    cleaned = []
+    for ch in text:
+        cat = unicodedata.category(ch)
+        cp = ord(ch)
+        if cat in ('So', 'Sk') or cp > 0xFFFF or (0x2600 <= cp <= 0x27BF) or cp in (0x200D, 0xFE0E, 0xFE0F):
+            continue
+        cleaned.append(ch)
+    return re.sub(r'\s+', ' ', ''.join(cleaned)).strip()
 
 
 class WaveWidget(QWidget):
@@ -105,6 +141,8 @@ class Notch(QMainWindow):
     def __init__(self):
         super().__init__()
         self.expanded = False
+        self._tts_active = False
+        self._current_session_file = None
         
         self.action_controller = ActionController()
         self.action_controller.start()
@@ -114,10 +152,19 @@ class Notch(QMainWindow):
         self.agent.history_updated.connect(self._on_history_updated)
         self.agent.finished_ok.connect(self._on_done)
         self.agent.failed.connect(self._on_error)
+        self.agent.status_updated.connect(self._on_status_updated)
+        
+        self._status_dismiss_timer = QTimer(self)
+        self._status_dismiss_timer.setSingleShot(True)
+        self._status_dismiss_timer.timeout.connect(self._dismiss_status)
         
         self.voice = VoiceTranscriber()
         self.voice.transcription_ready.connect(self._on_transcription_ready)
         self.voice.status_changed.connect(self._on_voice_status)
+        
+        self.wake_word = WakeWordListener()
+        self.wake_word.wake_word_detected.connect(self._on_wake_word_detected)
+        self.wake_word.start_listening()
         
         self.tts = TTSManager()
         self.tts.playback_started.connect(self._on_tts_started)
@@ -183,7 +230,15 @@ class Notch(QMainWindow):
         self.wave_widget.hide()
         header.addWidget(self.wave_widget)
 
+        self.status_pill = QLabel("")
+        self.status_pill.setObjectName("StatusPill")
+        self.status_pill.setStyleSheet(STATUS_PILL_ACTIVE_STYLE)
+        self.status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_pill.hide()
+        header.addWidget(self.status_pill)
+
         header.addStretch()
+
         
         self.new_chat_btn = QPushButton("+")
         self.new_chat_btn.setFixedSize(20, 20)
@@ -231,6 +286,13 @@ class Notch(QMainWindow):
         self.chat.setOpenLinks(False)
         self.chat.hide()
         layout.addWidget(self.chat)
+
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        self.error_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.error_label.setStyleSheet(f"color: {ERROR_COLOR}; font: 11px {FONT}; background: transparent;")
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
 
         self.input = QLineEdit()
         self.input.setPlaceholderText("Ask me anything...")
@@ -286,12 +348,14 @@ class Notch(QMainWindow):
     def toggle(self):
         self.agent.is_cancelled = True
         self.tts.stop()
+        self._dismiss_status()
         if not self.isVisible():
             self.show()
         self.expand() if not self.expanded else self.collapse()
 
     def expand(self):
         self.expanded = True
+        self._sync_activity_indicator()
         self._update_panel_style(22)
         self.panel.layout().setContentsMargins(16, 12, 16, 16)
         self.chat.show()
@@ -299,12 +363,15 @@ class Notch(QMainWindow):
         self.ptt_btn.show()
         self.new_chat_btn.show()
         self.notch_label.show()
+        if hasattr(self, "status_pill") and self.status_pill.text():
+            self.status_pill.show()
         self._render()
         self._animate(*EXPANDED_SIZE)
         self._grab_focus()
 
     def collapse(self):
         self.expanded = False
+        self._sync_activity_indicator()
         self._update_panel_style(max(2, (COLLAPSED_HEIGHT - 28) // 2))
         self.panel.layout().setContentsMargins(16, 3, 16, 3)
         self.chat.hide()
@@ -319,7 +386,9 @@ class Notch(QMainWindow):
             return
 
         is_active = False
-        if self.title.text():
+        if hasattr(self, "status_pill") and self.status_pill.isVisible() and self.status_pill.text():
+            is_active = True
+        elif self.title.text():
             self.title.show()
             is_active = True
         else:
@@ -329,6 +398,9 @@ class Notch(QMainWindow):
             is_active = True
             
         w = COLLAPSED_ACTIVE_WIDTH if is_active else COLLAPSED_IDLE_WIDTH
+        if is_active and hasattr(self, "status_pill") and self.status_pill.isVisible() and self.status_pill.text():
+            text_w = self.status_pill.fontMetrics().horizontalAdvance(self.status_pill.text())
+            w = max(w, text_w + 100)
 
         current = self.geometry()
         if current.width() == w and current.height() == COLLAPSED_HEIGHT:
@@ -369,10 +441,28 @@ class Notch(QMainWindow):
     def toggle_voice_recording(self):
         self.agent.is_cancelled = True
         self.tts.stop()
+        self._dismiss_status()
         if self.voice.is_recording:
             self.voice.stop_recording()
         else:
             self.voice.start_recording()
+        self._update_ptt_button_style()
+
+    def _on_wake_word_detected(self, phrase="notch"):
+        self.agent.is_cancelled = True
+        self.tts.stop()
+        self._dismiss_status()
+        if not self.voice.is_recording:
+            self.wake_word.pause_listening()
+            self.voice.start_recording()
+            self._update_ptt_button_style()
+            self._sync_activity_indicator()
+            self._update_collapsed_state()
+
+    def toggle_wake_word(self):
+        new_state = not self.wake_word.is_enabled
+        self.wake_word.set_enabled(new_state)
+        return new_state
 
     def _on_transcription_ready(self, text):
         self.input.setText(text)
@@ -380,55 +470,99 @@ class Notch(QMainWindow):
         
     def _on_voice_status(self, status):
         if status == "Recording...":
-            self.wave_widget.start()
-        else:
-            self.wave_widget.stop()
+            self.wake_word.pause_listening()
+        elif status in ("Ready", "Error transcribing", "Audio Error"):
+            self.wake_word.resume_listening()
+        self._update_ptt_button_style()
+        self._sync_activity_indicator()
         self._update_collapsed_state()
 
     def _on_tts_started(self):
-        self.wave_widget.start()
+        self._tts_active = True
+        self._sync_activity_indicator()
         self._update_collapsed_state()
 
     def _on_tts_finished(self):
-        self.wave_widget.stop()
+        self._tts_active = False
+        self._sync_activity_indicator()
         self.title.setText("")
         self._update_collapsed_state()
+
+    def _sync_activity_indicator(self):
+        active = self.voice.is_recording or self._tts_active
+        if active and not self.expanded:
+            if not self.wave_widget.timer.isActive():
+                self.wave_widget.start()
+            else:
+                self.wave_widget.show()
+        else:
+            self.wave_widget.stop()
+
+    def _update_ptt_button_style(self):
+        active = self.voice.is_recording
+        background = ERROR_COLOR if active else "#1A1A1C"
+        foreground = "#FFFFFF" if active else TEXT
+        hover = "#FF5A50" if active else "#252528"
+        pressed = "#E63E34" if active else ACCENT
+        pressed_foreground = "#FFFFFF" if active else "#000000"
+        self.ptt_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {background};
+                color: {foreground};
+                border-radius: 22px;
+                border: 1px solid {BORDER};
+                font-size: 18px;
+            }}
+            QPushButton:hover {{ background-color: {hover}; }}
+            QPushButton:pressed {{ background-color: {pressed}; color: {pressed_foreground}; }}
+        """)
 
     # ---- chat -------------------------------------------------------------
     def start_new_chat(self):
         self.agent.is_cancelled = True
         self.save_conversation()
+        self._current_session_file = None
         self.agent.clear_history()
         self.chat.clear()
         self.title.setText("")
+        self._dismiss_status()
         self._update_collapsed_state()
         self.input.setDisabled(False)
         self.input.setPlaceholderText("Ask me anything...")
 
     def save_conversation(self):
-        if not self.agent.history:
+        history = getattr(self.agent, "session_history", self.agent.history)
+        if not history:
             return
         os.makedirs("conversations", exist_ok=True)
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        filepath = os.path.join("conversations", f"chat_{timestamp}.md")
-        with open(filepath, "w", encoding="utf-8") as f:
-            for msg in self.agent.history:
-                role = "YOU" if msg["role"] == "user" else "NOTCH"
-                f.write(f"### {role}\n")
-                
-                if msg.get("tool_calls"):
-                    for tc in msg["tool_calls"]:
-                        fn = tc.get("function", {})
-                        f.write(f"**Tool Call:** {fn.get('name')}\n`json\n{fn.get('arguments')}\n`\n")
-                
-                if msg.get("content"):
-                    f.write(f"{msg['content']}\n")
-                f.write("\n")
+        if not getattr(self, "_current_session_file", None):
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            self._current_session_file = os.path.join("conversations", f"chat_{timestamp}.md")
+        filepath = self._current_session_file
+        if hasattr(self.agent, "save_transcript"):
+            self.agent.save_transcript(filepath)
+        else:
+            with open(filepath, "w", encoding="utf-8") as f:
+                for msg in history:
+                    role = "YOU" if msg["role"] == "user" else "NOTCH"
+                    f.write(f"### {role}\n")
+                    
+                    if msg.get("tool_calls"):
+                        for tc in msg["tool_calls"]:
+                            fn = tc.get("function", {})
+                            f.write(f"**Tool Call:** {fn.get('name')}\n```json\n{fn.get('arguments')}\n```\n")
+                    
+                    if msg.get("content"):
+                        f.write(f"{msg['content']}\n")
+                    f.write("\n")
 
     def send(self):
         text = self.input.text().strip()
         if not text:
             return
+        self.error_label.clear()
+        self.error_label.hide()
+        self._dismiss_status()
         self.input.clear()
         self.input.setDisabled(True)
         self.input.setPlaceholderText("Thinking")
@@ -446,12 +580,61 @@ class Notch(QMainWindow):
     def _on_history_updated(self, history):
         self._render()
 
+    def _on_status_updated(self, text: str):
+        if not text:
+            self._dismiss_status()
+            return
+
+        clean = strip_emojis(text)
+        if not clean:
+            self._dismiss_status()
+            return
+
+        if clean.lower() in ("done", "completed", "complete", "finished"):
+            self._transition_status_done(clean)
+            return
+
+        if hasattr(self, "_status_dismiss_timer"):
+            self._status_dismiss_timer.stop()
+
+        self.status_pill.setStyleSheet(STATUS_PILL_ACTIVE_STYLE)
+        self.status_pill.setText(clean)
+        self.status_pill.show()
+        if hasattr(self, "title"):
+            self.title.hide()
+        self._update_collapsed_state()
+
+    def _transition_status_done(self, text: str = "Done"):
+        if not hasattr(self, "status_pill"):
+            return
+        clean = strip_emojis(text) or "Done"
+        self.status_pill.setStyleSheet(STATUS_PILL_DONE_STYLE)
+        self.status_pill.setText(clean)
+        self.status_pill.show()
+        if hasattr(self, "title"):
+            self.title.hide()
+        self._update_collapsed_state()
+        if hasattr(self, "_status_dismiss_timer"):
+            self._status_dismiss_timer.stop()
+            self._status_dismiss_timer.start(1200)
+
+    def _dismiss_status(self):
+        if hasattr(self, "_status_dismiss_timer"):
+            self._status_dismiss_timer.stop()
+        if hasattr(self, "status_pill"):
+            self.status_pill.setText("")
+            self.status_pill.hide()
+        self._update_collapsed_state()
+
     def _on_done(self):
         self.input.setDisabled(False)
         self.input.setPlaceholderText("Ask me anything...")
         self.title.setText("")
+        if hasattr(self, "status_pill") and self.status_pill.isVisible() and self.status_pill.text() and self.status_pill.text().lower() not in ("done", "completed", "complete"):
+            self._transition_status_done()
         self._update_collapsed_state()
         self.input.setFocus()
+        self.save_conversation()
         
         if self.agent.history and self.agent.history[-1]["role"] == "assistant":
             content = self.agent.history[-1].get("content", "")
@@ -460,11 +643,15 @@ class Notch(QMainWindow):
 
     def _on_error(self, msg):
         print(f"AGENT ERROR: {msg}")
+        self._dismiss_status()
+        self.error_label.setText(msg)
+        self.error_label.show()
         self._on_done()
 
     def _render(self):
         blocks = []
-        for msg in self.agent.history:
+        messages = getattr(self.agent, "session_history", self.agent.history)
+        for msg in messages:
             if msg["role"] not in ("user", "assistant"):
                 continue
             is_user = msg["role"] == "user"
@@ -495,6 +682,10 @@ class Notch(QMainWindow):
                                 f"<br><i>Executing:</i> <b>{html.escape(action_name)}</b>"
                                 f"({args_display}){target_str}"
                             )
+                    elif fn_name == "read_workflow":
+                        wf_name = c_args.get("workflow_name", "")
+                        display_name = html.escape(wf_name) if wf_name else "guide"
+                        html_lines.append(f"<br><i>Reading guide:</i> <b>{display_name}</b>")
                     else:
                         html_lines.append(f"<br><i>Unknown tool:</i> <b>{html.escape(fn_name)}</b>")
 
@@ -521,6 +712,7 @@ class Notch(QMainWindow):
         sb.setValue(sb.maximum())
 
     def closeEvent(self, event):
+        self.wake_word.stop_listening()
         self.save_conversation()
         self.action_controller.stop()
         keyboard.unhook_all()

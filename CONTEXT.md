@@ -4,9 +4,9 @@
 
 **Notch** is a Python-based desktop AI assistant featuring a floating, dynamic-island-style borderless UI built with PyQt6. It runs continuously in the background and can be summoned using global hotkeys (`Ctrl+Space` to toggle the UI, and `` ` `` for push-to-talk voice interaction).
 
-Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` and Text-to-Speech via `edge-tts`) with a streaming conversational agent powered by the Groq API. For desktop actions, Notch interacts with Windows through a persistent AutoHotkey v2 (AHK) subprocess that executes structured, batch automation sequences.
+Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` and Text-to-Speech via `edge-tts`) with a streaming conversational agent powered by the Groq API. For desktop actions, Notch interacts with Windows through a pure Python-native automation layer (`PythonDriver`) that executes structured, batch automation sequences with strict foreground focus verification and fail-fast safety guarantees (with AutoHotkey v2 available as an optional fallback).
 
-Desktop automation uses a strict catalog gate: Notch only performs actions supported by the current app instruction catalog in `instructions/` and the AHK action manifest.
+Desktop automation uses a strict catalog gate: Notch only performs actions supported by the current app instruction catalog in `instructions/` and the action manifest.
 
 ---
 
@@ -33,13 +33,14 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
                                     │    LLMClient     │          │ActionController │
                                     │(Groq Cloud API)  │          │ (Workflow Gate) │
                                     └──────────────────┘          └────────┬────────┘
-                                                                           │ stdin / stdout (JSON)
+                                                                           │ (Native Python / AHK fallback)
                                                                   ┌────────▼────────┐
-                                                                  │ agent_runner.ahk│
-                                                                  │  (AutoHotkey v2)│
+                                                                  │  PythonDriver   │
+                                                                  │ (Native Win32)  │
                                                                   │ • FocusApp      │
-                                                                  │ • Copy/Paste    │
+                                                                  │ • Focus Verify  │
                                                                   │ • SendShortcut  │
+                                                                  │ • Type / Paste  │
                                                                   └─────────────────┘
 ```
 
@@ -56,12 +57,13 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
    - The LLM uses the guide as reference while compiling a structured `execute_actions` batch call.
    - If no catalog entry applies, the LLM declines unsupported desktop actions and explains the available app guides.
 5. **Action Validation & Dispatch:**
-   - `ActionController` validates action names against `.agents/context/ahk_manifest.md` (the Single Source of Truth for allowed actions).
-   - Valid actions are dispatched to `AHKBridge`.
-6. **Persistent AHK Bridge:**
-   - `AHKBridge` sends a JSON command line to `src/automation/autohotkey/agent_runner.ahk` via `stdin`.
-   - The persistent AHK process activates target apps (`FocusApp`), sends shortcuts, or uses clipboard injection (`CopyToClipboard` + `Paste`) for fast text insertion.
-   - AHK writes JSON execution results back to `stdout`. Execution halts immediately if any action in the batch fails.
+   - `ActionController` validates action names against `.agents/context/ahk_manifest.md` (the Single Source of Truth for allowed actions), resolves executable targets dynamically with `AppLocator`, and delegates execution to `PythonDriver` (with `AHKBridge` available as an optional fallback).
+6. **Python-Native Automation Engine & Safety Gate:**
+   - `PythonDriver` executes desktop interactions using 64-bit safe Windows APIs (`user32`, `kernel32`) and `SendInput`:
+     - **Window Management & Strict Focus Verification:** Searches for existing application windows, restores minimized windows, brings them to the foreground, launches missing apps dynamically via `AppLocator`, and enforces strict foreground window focus verification before and during execution.
+     - **Fail-Fast Safety Gate:** Any step failure or focus mismatch immediately halts batch execution to prevent stray or unintended keystrokes.
+     - **Input Simulation & Clipboard:** Simulates keyboard shortcuts (AHK syntax and human-readable), sends literal unicode text directly, executes mouse clicks, and manages clipboard operations with retry loops.
+   - For environments configuring AutoHotkey, `AHKBridge` provides optional subprocess execution over `stdin`/`stdout`.
 
 ---
 
@@ -95,9 +97,10 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
   - `transcriber.py` (`VoiceTranscriber`): Streams microphone input via `sounddevice`, features automatic speech silence auto-stopping, and transcribes using `faster-whisper` (`base` model, `int8` CPU).
   - `tts.py` (`TTSManager`, `TTSWorker`): Generates speech using `edge-tts` (`en-US-AriaNeural`) and plays back via Qt Multimedia (`QMediaPlayer`).
 - **`automation/`**:
+  - `python_driver.py` (`PythonDriver`): Native pure-Python UI automation driver and safety gate implementing `FocusApp`, `SendShortcut`, `TypeText`, `CopyToClipboard`, `Paste`, `ClickAt`, `ClearTextField`, and `ToggleVoiceTyping` with strict foreground focus verification and `SendInput` simulation.
   - `app_locator.py` (`AppLocator`): Dynamically discovers application executables using Windows `where.exe` and environment directory fallbacks (`LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `WINDIR`), with clean error reporting when applications are missing.
-  - `action_controller.py` (`ActionController`): Validates actions against `ahk_manifest.md`, resolves target application paths via `AppLocator`, and provides system prompt additions.
-  - `ahk_bridge.py` (`AHKBridge`): Manages the persistent AHK subprocess with auto-restart watchdog, mutex locking, and JSON IPC over `stdin`/`stdout`.
+  - `action_controller.py` (`ActionController`): Validates actions against `ahk_manifest.md`, coordinates `PythonDriver` (default) or `AHKBridge` (fallback), and provides fail-fast sequential batch execution.
+  - `ahk_bridge.py` (`AHKBridge`): Manages the optional persistent AHK subprocess with auto-restart watchdog, mutex locking, and JSON IPC over `stdin`/`stdout`.
 - **`utils/utils.py`**:
   - `HotkeyThread`: Global hotkey listener for `Ctrl+Space` (toggle UI) and `` ` `` (voice).
   - `_steal_windows_focus`: Win32 `keybd_event` sequence ensuring Notch takes foreground focus upon activation.

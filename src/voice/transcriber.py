@@ -1,5 +1,6 @@
 import os
 import threading
+from typing import Optional
 import numpy as np
 import sounddevice as sd
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -9,7 +10,7 @@ class VoiceTranscriber(QObject):
     transcription_ready = pyqtSignal(str)
     status_changed = pyqtSignal(str)
 
-    def __init__(self, model_size="base"):
+    def __init__(self, model_size="base", auto_stop_silence=True, silence_timeout=1.8, init_model=True):
         super().__init__()
         self.model_size = model_size
         self.model = None
@@ -17,9 +18,15 @@ class VoiceTranscriber(QObject):
         self.audio_data = []
         self.stream = None
         self.sample_rate = 16000
+        self.auto_stop_silence = auto_stop_silence
+        self.silence_timeout = silence_timeout
+        self.speech_energy_threshold = 0.02
+        self._has_speech = False
+        self._consecutive_silence_samples = 0
 
         # Initialize model in background to avoid blocking UI on startup
-        threading.Thread(target=self._init_model, daemon=True).start()
+        if init_model:
+            threading.Thread(target=self._init_model, daemon=True).start()
 
     def _init_model(self):
         try:
@@ -37,12 +44,27 @@ class VoiceTranscriber(QObject):
             print(status, flush=True)
         if self.is_recording:
             # We need a copy of the numpy array
-            self.audio_data.append(indata.copy())
+            chunk = indata.copy()
+            self.audio_data.append(chunk)
 
-    def start_recording(self):
+            if self.auto_stop_silence:
+                rms = float(np.sqrt(np.mean(chunk ** 2)))
+                if rms > self.speech_energy_threshold:
+                    self._has_speech = True
+                    self._consecutive_silence_samples = 0
+                elif self._has_speech:
+                    self._consecutive_silence_samples += frames
+                    if self._consecutive_silence_samples >= (self.sample_rate * self.silence_timeout):
+                        threading.Thread(target=self.stop_recording, daemon=True).start()
+
+    def start_recording(self, auto_stop_silence: Optional[bool] = None):
         if self.is_recording or self.model is None:
             return
         
+        if auto_stop_silence is not None:
+            self.auto_stop_silence = auto_stop_silence
+        self._has_speech = False
+        self._consecutive_silence_samples = 0
         self.is_recording = True
         self.audio_data = []
         

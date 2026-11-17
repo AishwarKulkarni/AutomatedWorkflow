@@ -91,7 +91,8 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
   - `prompts.py` (`BASE_SYSTEM_PROMPT`): Persona instructions (plain text speech, Boss styling, workflow rules).
   - `workflow_manager.py`: Parses frontmatter and steps from `instructions/*.md` and generates catalog prompts.
 - **`voice/`**:
-  - `transcriber.py` (`VoiceTranscriber`): Streams microphone input via `sounddevice` and transcribes using `faster-whisper` (`base` model, `int8` CPU).
+  - `wake_word.py` (`WakeWordListener`, `WakeWordConfig`, `AcousticWakeWordEngine`, `OpenWakeWordEngine`): Background audio listener providing hands-free detection for "Notch" with low idle CPU/memory overhead via RMS energy gating, sliding spectral phoneme/affricate recognition, openWakeWord model support with graceful fallback, and toggle controls (`ENABLE_WAKE_WORD`).
+  - `transcriber.py` (`VoiceTranscriber`): Streams microphone input via `sounddevice`, features automatic speech silence auto-stopping, and transcribes using `faster-whisper` (`base` model, `int8` CPU).
   - `tts.py` (`TTSManager`, `TTSWorker`): Generates speech using `edge-tts` (`en-US-AriaNeural`) and plays back via Qt Multimedia (`QMediaPlayer`).
 - **`automation/`**:
   - `app_locator.py` (`AppLocator`): Dynamically discovers application executables using Windows `where.exe` and environment directory fallbacks (`LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `WINDIR`), with clean error reporting when applications are missing.

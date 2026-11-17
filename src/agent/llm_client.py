@@ -18,6 +18,38 @@ class LLMClient:
     def is_configured(self) -> bool:
         return bool(self.api_key)
 
+    @staticmethod
+    def _response_error(response: requests.Response) -> str:
+        """Build a useful, credential-safe error from an API response."""
+        message = ""
+        try:
+            error_body = response.json().get("error", {})
+            if isinstance(error_body, dict):
+                message = error_body.get("message", "")
+            elif error_body:
+                message = str(error_body)
+        except (ValueError, AttributeError):
+            message = response.text.strip()
+        message = str(message)[:1000]
+
+        details = [f"Groq API request failed (HTTP {response.status_code})."]
+        if message:
+            details.append(str(message))
+
+        header_names = (
+            "retry-after",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-reset-requests",
+            "x-ratelimit-limit-tokens",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-reset-tokens",
+        )
+        rate_details = [f"{name}: {response.headers[name]}" for name in header_names if name in response.headers]
+        if rate_details:
+            details.append("Rate-limit details: " + "; ".join(rate_details))
+        return "\n".join(details)
+
     def stream_chat(self, messages: list[dict], tools: list[dict], is_cancelled_func) -> Iterator[Tuple[str, dict]]:
         """
         Streams chat responses.
@@ -52,7 +84,8 @@ class LLMClient:
                 continue
 
             try:
-                response.raise_for_status()
+                if not response.ok:
+                    raise RuntimeError(self._response_error(response))
                 with response as r:
                     for line in r.iter_lines():
                         if is_cancelled_func():

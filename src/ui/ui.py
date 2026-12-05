@@ -221,7 +221,7 @@ class Notch(QMainWindow):
         header.addStretch()
 
         self.title = QLabel("")
-        self.title.setStyleSheet(f"QLabel {{ color: {MUTED}; font: 800 12px {FONT}; letter-spacing: 3px; background-color: transparent; border: none; outline: none; }}")
+        self.title.setStyleSheet(f"QLabel {{ color: {MUTED}; font: 800 12px {FONT}; letter-spacing: 1.5px; background-color: transparent; border: none; outline: none; }}")
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title.hide()
         header.addWidget(self.title)
@@ -363,8 +363,8 @@ class Notch(QMainWindow):
         self.ptt_btn.show()
         self.new_chat_btn.show()
         self.notch_label.show()
-        if hasattr(self, "status_pill") and self.status_pill.text():
-            self.status_pill.show()
+        if hasattr(self, "title") and self.title.text():
+            self.title.show()
         self._render()
         self._animate(*EXPANDED_SIZE)
         self._grab_focus()
@@ -386,9 +386,7 @@ class Notch(QMainWindow):
             return
 
         is_active = False
-        if hasattr(self, "status_pill") and self.status_pill.isVisible() and self.status_pill.text():
-            is_active = True
-        elif self.title.text():
+        if self.title.text():
             self.title.show()
             is_active = True
         else:
@@ -398,9 +396,9 @@ class Notch(QMainWindow):
             is_active = True
             
         w = COLLAPSED_ACTIVE_WIDTH if is_active else COLLAPSED_IDLE_WIDTH
-        if is_active and hasattr(self, "status_pill") and self.status_pill.isVisible() and self.status_pill.text():
-            text_w = self.status_pill.fontMetrics().horizontalAdvance(self.status_pill.text())
-            w = max(w, text_w + 100)
+        if is_active and self.title.text():
+            text_w = self.title.fontMetrics().horizontalAdvance(self.title.text())
+            w = max(w, text_w + 60)
 
         current = self.geometry()
         if current.width() == w and current.height() == COLLAPSED_HEIGHT:
@@ -521,6 +519,7 @@ class Notch(QMainWindow):
     def start_new_chat(self):
         self.agent.is_cancelled = True
         self.save_conversation()
+        session_snapshot = list(getattr(self.agent, "session_history", self.agent.history))
         self._current_session_file = None
         self.agent.clear_history()
         self.chat.clear()
@@ -529,6 +528,8 @@ class Notch(QMainWindow):
         self._update_collapsed_state()
         self.input.setDisabled(False)
         self.input.setPlaceholderText("Ask me anything...")
+        if session_snapshot and hasattr(self.agent, "update_memory_from_session"):
+            self.agent.update_memory_from_session(session_snapshot, background=True)
 
     def save_conversation(self):
         history = getattr(self.agent, "session_history", self.agent.history)
@@ -544,6 +545,8 @@ class Notch(QMainWindow):
         else:
             with open(filepath, "w", encoding="utf-8") as f:
                 for msg in history:
+                    if msg.get("role") == "assistant" and not msg.get("content") and not msg.get("tool_calls"):
+                        continue
                     role = "YOU" if msg["role"] == "user" else "NOTCH"
                     f.write(f"### {role}\n")
                     
@@ -597,22 +600,22 @@ class Notch(QMainWindow):
         if hasattr(self, "_status_dismiss_timer"):
             self._status_dismiss_timer.stop()
 
-        self.status_pill.setStyleSheet(STATUS_PILL_ACTIVE_STYLE)
-        self.status_pill.setText(clean)
-        self.status_pill.show()
-        if hasattr(self, "title"):
-            self.title.hide()
+        self.title.setText(clean)
+        self.title.show()
+        if hasattr(self, "input"):
+            self.input.setPlaceholderText(clean)
+        if hasattr(self, "status_pill"):
+            self.status_pill.hide()
         self._update_collapsed_state()
 
     def _transition_status_done(self, text: str = "Done"):
-        if not hasattr(self, "status_pill"):
-            return
         clean = strip_emojis(text) or "Done"
-        self.status_pill.setStyleSheet(STATUS_PILL_DONE_STYLE)
-        self.status_pill.setText(clean)
-        self.status_pill.show()
-        if hasattr(self, "title"):
-            self.title.hide()
+        self.title.setText(clean)
+        self.title.show()
+        if hasattr(self, "input"):
+            self.input.setPlaceholderText(clean)
+        if hasattr(self, "status_pill"):
+            self.status_pill.hide()
         self._update_collapsed_state()
         if hasattr(self, "_status_dismiss_timer"):
             self._status_dismiss_timer.stop()
@@ -621,17 +624,22 @@ class Notch(QMainWindow):
     def _dismiss_status(self):
         if hasattr(self, "_status_dismiss_timer"):
             self._status_dismiss_timer.stop()
+        self.title.setText("")
+        self.title.hide()
         if hasattr(self, "status_pill"):
             self.status_pill.setText("")
             self.status_pill.hide()
+        if hasattr(self, "input") and self.input.isEnabled():
+            self.input.setPlaceholderText("Ask me anything...")
         self._update_collapsed_state()
 
-    def _on_done(self):
+    def _on_done(self, success: bool = True):
         self.input.setDisabled(False)
         self.input.setPlaceholderText("Ask me anything...")
-        self.title.setText("")
-        if hasattr(self, "status_pill") and self.status_pill.isVisible() and self.status_pill.text() and self.status_pill.text().lower() not in ("done", "completed", "complete"):
-            self._transition_status_done()
+        if success:
+            self._transition_status_done("Done")
+        else:
+            self.title.setText("")
         self._update_collapsed_state()
         self.input.setFocus()
         self.save_conversation()
@@ -646,7 +654,7 @@ class Notch(QMainWindow):
         self._dismiss_status()
         self.error_label.setText(msg)
         self.error_label.show()
-        self._on_done()
+        self._on_done(success=False)
 
     def _render(self):
         blocks = []
@@ -714,6 +722,10 @@ class Notch(QMainWindow):
     def closeEvent(self, event):
         self.wake_word.stop_listening()
         self.save_conversation()
+        if hasattr(self.agent, "update_memory_from_session"):
+            self.agent.update_memory_from_session(background=False)
+        if hasattr(self.agent, "wait_for_memory_updates"):
+            self.agent.wait_for_memory_updates(timeout=5.0)
         self.action_controller.stop()
         keyboard.unhook_all()
         super().closeEvent(event)

@@ -122,3 +122,19 @@ class LLMClient:
             finally:
                 response.close()
             return
+
+    def complete_chat(self, messages: list[dict], timeout: int = 10) -> str:
+        """Executes a synchronous non-streaming chat completion for lightweight background tasks."""
+        if not self.is_configured():
+            raise ValueError("No GROQ_API_KEY set in .env")
+
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        payload = {"model": self.model, "messages": messages, "stream": False}
+        response = requests.post(self.api_url, headers=headers, json=payload, timeout=timeout)
+        try:
+            if not response.ok:
+                raise RuntimeError(self._response_error(response))
+            data = response.json()
+            return data["choices"][0]["message"].get("content", "") or ""
+        finally:
+            response.close()

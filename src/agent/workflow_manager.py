@@ -89,9 +89,11 @@ def get_workflow_catalog_prompt() -> str:
         catalog.append(f"- **{wf['name']}**: {wf['description']}\n")
 
     catalog.append(
-        "\nSTRICT RULE: If the user asks you to perform a task that does NOT match any workflow above, "
-        "politely explain that you do not have a workflow for that yet, list the workflows you can do, "
-        "and DO NOT call any tools.\n\n"
+        "\nIMPORTANT CATALOG GUIDANCE:\n"
+        "- The workflows above represent desktop automation skills you can perform with tools.\n"
+        "- Do NOT proactively recite or list your workflows unless the user specifically asks what you can do, what apps you support, or what workflows you have.\n"
+        "- For casual greetings, questions, or normal conversation, chat naturally and warmly like a friend. Do NOT mention workflows or recite your app list unless asked.\n"
+        "- If the user asks you to automate or perform an action on the computer that does NOT match any workflow above, politely and casually let them know you don't know how to do that yet on the desktop, without reciting the full catalog unless they ask.\n\n"
     )
     return "".join(catalog)
 

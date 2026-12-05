@@ -46,8 +46,8 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
 1. **User Input:**
    - **Keyboard:** The user toggles the UI with `Ctrl+Space` and types into the notch search box.
    - **Voice:** The user presses or toggles `` ` `` (backtick). `VoiceTranscriber` records 16kHz audio via `sounddevice` and transcribes it locally using `faster-whisper`.
-2. **Catalog & Prompt Assembly:**
-   - `AgentManager` runs statelessly per prompt turn: previous turns are cleared from the active LLM context (`self.history`) to eliminate stale context and token accumulation. It reinjects `BASE_SYSTEM_PROMPT` (Notch persona: plain-text conversational, no markdown formatting, addresses user as "Boss"), dynamically scans `instructions/` via `workflow_manager.py` to build the catalog, and attaches available target apps from `ActionController`. Multi-turn conversation transcripts are preserved separately in `session_history` for UI rendering and disk archiving.
+2. **Catalog, Sliding-Window Context & Prompt Assembly:**
+   - `AgentManager` maintains a bounded sliding window of recent conversational turns in active LLM context (default `MAX_CONTEXT_TURNS = 6`, configurable via `MAX_CONTEXT_TURNS` env var) so follow-ups like `"just open it"` resolve naturally without exceeding token limits. Prior turns' heavy `tool` payloads (`read_workflow` guides, OCR text, screenshots, action batches) are compacted into one-line summaries while the active turn keeps full tool results. Each turn reinjects `BASE_SYSTEM_PROMPT`, dynamically scans `instructions/` via `workflow_manager.py` to build the catalog, and attaches available target apps from `ActionController`. Complete multi-turn transcripts are preserved in `session_history` for UI rendering and disk archiving, and `start_new_chat()` (`clear_history()`) resets both.
 3. **LLM Invocation & Streaming:**
    - `LLMClient` opens a streaming SSE connection to Groq API (`/chat/completions`) offering tools: `read_workflow` and `execute_actions`. HTTP 429 rate limits are retried up to three times with `Retry-After` or exponential backoff, and pending retries stop when the user cancels. API failures show the response message and available rate-limit headers in the expanded UI.
    - Text chunks are streamed directly to the UI chat browser and spoken aloud via `TTSManager` (`edge-tts`).
@@ -74,7 +74,7 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
 - `CONTEXT.md`: This architecture context file.
 - `AGENTS.md`: Guidelines and context for AI coding assistants working on this repo.
 - `instructions/`: Markdown files with detailed app usage guides and researched shortcuts with YAML frontmatter (for example, `brave_web_navigation.md`).
-- `conversations/`: Auto-saved user chat transcripts with timestamps.
+- `conversations/`: Auto-saved user chat transcripts with timestamps and `Memory.md` (persistent cross-session memory updated automatically at session end).
 - `.agents/context/ahk_manifest.md`: Single source of truth defining available AHK actions, app mappings, and AI automation guidelines.
 
 ### `src/` (Python Source)
@@ -85,15 +85,16 @@ Desktop automation uses a strict catalog gate: Notch only performs actions suppo
   - `WaveWidget`: 60 FPS custom-painted audio wave animation for listening/processing states.
   - Integrates `VoiceTranscriber`, `TTSManager`, and `AgentManager`.
 - **`agent/`**:
-  - `agent.py` (`AgentManager`): `QThread` running the conversational loop statelessly per prompt turn, parsing tool calls, emitting concise non-emoji `status_updated` signals during tool execution phases, archiving transcripts without context contamination, and coordinating execution.
-  - `llm_client.py` (`LLMClient`): Streams chat completions from Groq's API with cancellation support, bounded 429 retry handling, and useful HTTP error details.
+  - `agent.py` (`AgentManager`): `QThread` running the conversational loop with a bounded sliding-window context across recent turns (compacting prior-turn `tool` payloads while keeping active-turn tool outputs intact), injecting persistent memory from `conversations/Memory.md` when present, parsing tool calls, sanitizing API payloads (ensuring assistant messages with tool calls use `content: null` when empty and dropping incomplete cancelled tool calls to satisfy API requirements), ensuring guaranteed verbal/visual "Done, Boss." completion fallbacks when desktop actions succeed, omitting empty dangling transcript blocks, emitting concise non-emoji `status_updated` signals during tool execution phases, archiving transcripts, and coordinating execution.
+  - `memory_manager.py`: Reads `conversations/Memory.md` into the system prompt when populated and distills durable facts from completed sessions on `start_new_chat()` or app close.
+  - `llm_client.py` (`LLMClient`): Streams chat completions (plus synchronous `complete_chat` for session-end memory extraction) from Groq's API with cancellation support, bounded 429 retry handling, and useful HTTP error details.
   - `tools.py` (`AGENT_TOOLS`): OpenAI-compatible tool specifications for `read_workflow` and `execute_actions`.
   - `prompts.py` (`BASE_SYSTEM_PROMPT`): Persona instructions (plain text speech, Boss styling, workflow rules).
   - `workflow_manager.py`: Parses frontmatter and steps from `instructions/*.md` and generates catalog prompts.
 - **`voice/`**:
   - `wake_word.py` (`WakeWordListener`, `WakeWordConfig`, `AcousticWakeWordEngine`, `OpenWakeWordEngine`): Background audio listener providing hands-free detection for "Notch" with low idle CPU/memory overhead via RMS energy gating, sliding spectral phoneme/affricate recognition, openWakeWord model support with graceful fallback, and toggle controls (`ENABLE_WAKE_WORD`).
   - `transcriber.py` (`VoiceTranscriber`): Streams microphone input via `sounddevice`, features automatic speech silence auto-stopping, and transcribes using `faster-whisper` (`base` model, `int8` CPU).
-  - `tts.py` (`TTSManager`, `TTSWorker`): Generates speech using `edge-tts` (`en-US-AriaNeural`) and plays back via Qt Multimedia (`QMediaPlayer`).
+  - `tts.py` (`TTSManager`, `TTSWorker`, `TTSConfig`): Generates speech using `edge-tts` (default heavy male voice `en-US-ChristopherNeural` with `-10Hz` pitch and `-4%` rate, configurable via `TTS_VOICE`, `TTS_PITCH`, `TTS_RATE`, and `TTS_VOLUME`) and plays back via Qt Multimedia (`QMediaPlayer`).
 - **`automation/`**:
   - `app_locator.py` (`AppLocator`): Dynamically discovers application executables using Windows `where.exe` and environment directory fallbacks (`LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `WINDIR`), with clean error reporting when applications are missing.
   - `action_controller.py` (`ActionController`): Validates actions against `ahk_manifest.md`, resolves target application paths via `AppLocator`, and provides system prompt additions.

@@ -22,9 +22,8 @@ BASE_SYSTEM_PROMPT = (
     "4. Screen Perception Authority:\n"
     "   - You have read_screen_ocr (fast, preferred for text/UI labels) and capture_screen available to inspect the active window or screen state.\n"
     "   - App instruction guides may be sparse or written before perception tools existed; if a guide omits them or claims you cannot read the screen, trust your available tools and use read_screen_ocr when observing the UI helps.\n"
-    "5. Action Translation Guidelines:\n"
-    "   - Always focus the target application first using FocusApp with the appropriate app variable (e.g., App_Notepad).\n"
+    "5. Action Translation & Confirmation:\n"
     "   - Map human shortcut expressions to AHK syntax: Ctrl is '^' (e.g., Ctrl+S is '^s', Ctrl+V is '^v'), Alt is '!' (e.g., Alt+F is '!f'), Enter is '{Enter}', Tab is '{Tab}'.\n"
-    "   - For dynamic text or letters requested by the user, use CopyToClipboard with the generated text followed by Paste, which is reliable and instant.\n"
+    "   - Follow the AHK Automation Manifest guidelines for focusing apps, clipboard usage, and fail-fast execution.\n"
     "   - After executing the actions, give a short, friendly verbal confirmation.\n\n"
 )

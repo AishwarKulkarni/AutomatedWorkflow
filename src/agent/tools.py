@@ -1,8 +1,32 @@
+"""Canonical tool specifications and UI/status metadata for Notch."""
+
+TOOL_READ_WORKFLOW = "read_workflow"
+TOOL_EXECUTE_ACTIONS = "execute_actions"
+TOOL_READ_SCREEN_OCR = "read_screen_ocr"
+TOOL_CAPTURE_SCREEN = "capture_screen"
+
+ACTION_STATUS_MAP: dict[str, str] = {
+    "FocusApp": "Focusing app",
+    "SendShortcut": "Sending shortcut",
+    "TypeText": "Typing text",
+    "CopyToClipboard": "Copying to clipboard",
+    "Paste": "Pasting",
+    "ClickAt": "Clicking",
+    "ShowMessage": "Showing message",
+    "ClearMessage": "Clearing message",
+    "ClearTextField": "Clearing text field",
+    "ToggleVoiceTyping": "Toggling voice typing",
+    "ReadWindowText": "Reading screen text",
+    "WaitForText": "Waiting for text",
+    "read_screen_ocr": "Reading screen OCR",
+    "capture_screen": "Capturing screen",
+}
+
 AGENT_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "read_workflow",
+            "name": TOOL_READ_WORKFLOW,
             "description": (
                 "Read the full instructions and steps of a specific workflow from the workflow catalog. "
                 "Call this tool when the user's request matches an available workflow so you can see "
@@ -23,7 +47,7 @@ AGENT_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "execute_actions",
+            "name": TOOL_EXECUTE_ACTIONS,
             "description": (
                 "Execute an array of desktop automation actions sequentially in a single batch. "
                 "Actions will run in order, and execution halts immediately if any action fails. "
@@ -63,7 +87,7 @@ AGENT_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "read_screen_ocr",
+            "name": TOOL_READ_SCREEN_OCR,
             "description": (
                 "Extract visible text from the target application window or specified region using native Windows OCR. "
                 "Use this to see what text or dialogue is currently on screen without guessing."
@@ -86,7 +110,7 @@ AGENT_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "capture_screen",
+            "name": TOOL_CAPTURE_SCREEN,
             "description": (
                 "Capture a compressed screenshot image of the target window or screen region. "
                 "Returns image dimensions and base64 encoded JPEG data to inspect non-text UI elements."

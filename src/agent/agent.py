@@ -1,16 +1,32 @@
+import datetime
 import json
 import os
 import re
-import datetime
 import threading
 from PyQt6.QtCore import QThread, pyqtSignal
-from .llm_client import LLMClient
-from .tools import AGENT_TOOLS
-from .prompts import BASE_SYSTEM_PROMPT
-from .memory_manager import DEFAULT_MEMORY_PATH, extract_and_update_memory, get_memory_prompt
-from .workflow_manager import get_workflow_catalog_prompt, read_workflow
+
 from automation.action_controller import ActionController
 from automation.perception import capture_screen, read_screen_ocr
+from config import (
+    CONVERSATIONS_DIR,
+    DEFAULT_COMPLETION_TEXT,
+    DEFAULT_MEMORY_PATH,
+    SPEAKER_ASSISTANT,
+    SPEAKER_USER,
+)
+from .llm_client import LLMClient
+from .memory_manager import extract_and_update_memory, get_memory_prompt
+from .prompts import BASE_SYSTEM_PROMPT
+from .tools import (
+    ACTION_STATUS_MAP,
+    AGENT_TOOLS,
+    TOOL_CAPTURE_SCREEN,
+    TOOL_EXECUTE_ACTIONS,
+    TOOL_READ_SCREEN_OCR,
+    TOOL_READ_WORKFLOW,
+)
+from .workflow_manager import get_workflow_catalog_prompt, read_workflow
+
 
 class AgentManager(QThread):
     """
@@ -20,6 +36,7 @@ class AgentManager(QThread):
     compacted prior-turn tool payloads, while preserving the complete session
     transcript for UI rendering and disk archiving.
     """
+
     DEFAULT_MAX_CONTEXT_TURNS = 6
     chunk = pyqtSignal(str)
     history_updated = pyqtSignal(list)
@@ -30,24 +47,8 @@ class AgentManager(QThread):
     @staticmethod
     def _get_action_status(action_name: str, target_app: str | None = None) -> str:
         """Returns a concise, plain-text non-emoji description for an automation action."""
-        status_map = {
-            "FocusApp": "Focusing app",
-            "SendShortcut": "Sending shortcut",
-            "TypeText": "Typing text",
-            "CopyToClipboard": "Copying to clipboard",
-            "Paste": "Pasting",
-            "ClickAt": "Clicking",
-            "ShowMessage": "Showing message",
-            "ClearMessage": "Clearing message",
-            "ClearTextField": "Clearing text field",
-            "ToggleVoiceTyping": "Toggling voice typing",
-            "ReadWindowText": "Reading screen text",
-            "WaitForText": "Waiting for text",
-            "read_screen_ocr": "Reading screen OCR",
-            "capture_screen": "Capturing screen",
-        }
-        if action_name in status_map:
-            return status_map[action_name]
+        if action_name in ACTION_STATUS_MAP:
+            return ACTION_STATUS_MAP[action_name]
         if action_name:
             clean_name = re.sub(r"([a-z])([A-Z])", r"\1 \2", action_name).lower()
             return f"Executing {clean_name}"
@@ -77,32 +78,36 @@ class AgentManager(QThread):
         except (TypeError, ValueError):
             parsed = None
 
-        if name == "read_workflow" and isinstance(parsed, dict):
+        if name == TOOL_READ_WORKFLOW and isinstance(parsed, dict):
             wf_name = parsed.get("workflow_name", "")
             if parsed.get("success"):
                 summary = f"[read_workflow('{wf_name}'): loaded; re-read if needed before executing actions]"
             else:
                 err = str(parsed.get("error", "failed"))[:100]
                 summary = f"[read_workflow('{wf_name}'): failed ({err})]"
-        elif name == "execute_actions" and isinstance(parsed, list):
+        elif name == TOOL_EXECUTE_ACTIONS and isinstance(parsed, list):
             total = len(parsed)
             ok_count = sum(1 for item in parsed if isinstance(item, dict) and item.get("success"))
             if ok_count == total:
                 summary = f"[execute_actions: {ok_count}/{total} succeeded]"
             else:
                 first_err = next(
-                    (str(item.get("error", "failed"))[:100] for item in parsed if isinstance(item, dict) and not item.get("success")),
+                    (
+                        str(item.get("error", "failed"))[:100]
+                        for item in parsed
+                        if isinstance(item, dict) and not item.get("success")
+                    ),
                     "failed",
                 )
                 summary = f"[execute_actions: {ok_count}/{total} succeeded; stopped: {first_err}]"
-        elif name == "read_screen_ocr" and isinstance(parsed, dict):
+        elif name == TOOL_READ_SCREEN_OCR and isinstance(parsed, dict):
             if parsed.get("success"):
                 text_len = len(str(parsed.get("text", "")))
                 summary = f"[read_screen_ocr: ok ({text_len} chars)]"
             else:
                 err = str(parsed.get("error", "failed"))[:100]
                 summary = f"[read_screen_ocr: failed ({err})]"
-        elif name == "capture_screen" and isinstance(parsed, dict):
+        elif name == TOOL_CAPTURE_SCREEN and isinstance(parsed, dict):
             if parsed.get("success"):
                 w = parsed.get("width", "?")
                 h = parsed.get("height", "?")
@@ -124,9 +129,12 @@ class AgentManager(QThread):
         Retains up to self.max_context_turns recent user turns, compacting tool
         outputs from prior turns while keeping the active turn's tool outputs full.
         """
+        with self._state_lock:
+            history_snapshot = [dict(m) for m in self.history]
+
         turns: list[list[dict]] = []
         current_turn: list[dict] | None = None
-        for msg in self.history:
+        for msg in history_snapshot:
             if msg.get("role") == "user":
                 if current_turn is not None:
                     turns.append(current_turn)
@@ -185,7 +193,6 @@ class AgentManager(QThread):
                     i += 1
                     continue
 
-                # Skip stray/orphan tool messages not paired with a preceding tool_calls assistant message
                 i += 1
 
         return sanitized
@@ -197,15 +204,29 @@ class AgentManager(QThread):
         memory_path: str | None = None,
     ):
         super().__init__()
+        self._state_lock = threading.RLock()
         self.max_context_turns = self._resolve_max_context_turns(max_context_turns)
         self.memory_path = memory_path or DEFAULT_MEMORY_PATH
-        self.history = []          # Active sliding-window session messages sent to LLM
-        self.session_history = []  # Full session transcript across turns for UI / archiving
-        self.is_cancelled = False
+        self.history: list[dict] = []          # Active sliding-window session messages sent to LLM
+        self.session_history: list[dict] = []  # Full session transcript across turns for UI / archiving
+        self._is_cancelled = False
         self.client = LLMClient()
         self.action_controller = action_controller
         self._new_prompt = None
         self._memory_threads: list[threading.Thread] = []
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._is_cancelled
+
+    @is_cancelled.setter
+    def is_cancelled(self, value: bool) -> None:
+        self._is_cancelled = bool(value)
+
+    def _emit_history_updated(self) -> None:
+        with self._state_lock:
+            snapshot = [dict(m) for m in self.session_history]
+        self.history_updated.emit(snapshot)
 
     def update_memory_from_session(
         self,
@@ -216,7 +237,9 @@ class AgentManager(QThread):
         Extracts durable user facts from a completed session into Memory.md.
         When background=True, runs in a worker thread so UI resets stay instant.
         """
-        snapshot = [dict(m) for m in (session_history if session_history is not None else self.session_history)]
+        with self._state_lock:
+            source = session_history if session_history is not None else self.session_history
+            snapshot = [dict(m) for m in source]
         if not snapshot:
             return False
 
@@ -225,8 +248,9 @@ class AgentManager(QThread):
                 extract_and_update_memory(snapshot, self.client, memory_path=self.memory_path)
 
             thread = threading.Thread(target=_worker, daemon=False)
-            self._memory_threads = [t for t in self._memory_threads if t.is_alive()]
-            self._memory_threads.append(thread)
+            with self._state_lock:
+                self._memory_threads = [t for t in self._memory_threads if t.is_alive()]
+                self._memory_threads.append(thread)
             thread.start()
             return True
 
@@ -234,45 +258,61 @@ class AgentManager(QThread):
 
     def wait_for_memory_updates(self, timeout: float = 5.0):
         """Waits briefly for any in-flight background memory extraction threads."""
-        for thread in list(self._memory_threads):
+        with self._state_lock:
+            threads = list(self._memory_threads)
+        for thread in threads:
             if thread.is_alive():
                 thread.join(timeout=timeout)
-        self._memory_threads = [t for t in self._memory_threads if t.is_alive()]
+        with self._state_lock:
+            self._memory_threads = [t for t in self._memory_threads if t.is_alive()]
 
     def add_user_message(self, text: str):
         user_msg = {"role": "user", "content": text}
-        self.history.append(user_msg)
-        self.session_history.append(user_msg)
-        self._new_prompt = True
-        self.history_updated.emit(self.session_history)
+        with self._state_lock:
+            self.history.append(user_msg)
+            self.session_history.append(user_msg)
+            self._new_prompt = True
+        self._emit_history_updated()
 
     def clear_turn_history(self):
         """Clears active turn messages sent to the LLM."""
-        self.history.clear()
+        with self._state_lock:
+            self.history.clear()
 
     def clear_history(self):
         """Clears both active turn and session history."""
-        self.history.clear()
-        self.session_history.clear()
-        self.history_updated.emit(self.session_history)
+        with self._state_lock:
+            self.history.clear()
+            self.session_history.clear()
+        self._emit_history_updated()
 
     def save_transcript(self, filepath: str | None = None) -> str:
         """
         Archive the session conversation transcript to disk in Markdown format.
         Preserves the full multi-turn conversation without contaminating active LLM context.
         """
-        history = self.session_history if self.session_history else self.history
+        with self._state_lock:
+            source = self.session_history if self.session_history else self.history
+            history = [dict(m) for m in source]
+
         if not history:
             return ""
-        os.makedirs("conversations", exist_ok=True)
+
+        target_dir = os.path.dirname(filepath) if filepath else CONVERSATIONS_DIR
+        if target_dir:
+            os.makedirs(target_dir, exist_ok=True)
         if not filepath:
             timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            filepath = os.path.join("conversations", f"chat_{timestamp}.md")
+            filepath = os.path.join(CONVERSATIONS_DIR, f"chat_{timestamp}.md")
+
         with open(filepath, "w", encoding="utf-8") as f:
             for msg in history:
-                if msg.get("role") == "assistant" and not msg.get("content") and not msg.get("tool_calls"):
+                role_key = msg.get("role")
+                if role_key not in ("user", "assistant"):
                     continue
-                role = "YOU" if msg.get("role") == "user" else "NOTCH"
+                if role_key == "assistant" and not msg.get("content") and not msg.get("tool_calls"):
+                    continue
+                role = SPEAKER_USER if role_key == "user" else SPEAKER_ASSISTANT
                 f.write(f"### {role}\n")
                 if msg.get("tool_calls"):
                     for tc in msg["tool_calls"]:
@@ -283,10 +323,91 @@ class AgentManager(QThread):
                 f.write("\n")
         return filepath
 
+    def _complete_turn_with_fallback(self, assistant_msg: dict) -> None:
+        if self.is_cancelled:
+            return
+        if not assistant_msg.get("content") or not str(assistant_msg["content"]).strip():
+            assistant_msg["content"] = DEFAULT_COMPLETION_TEXT
+            self.chunk.emit(DEFAULT_COMPLETION_TEXT)
+            self._emit_history_updated()
+        self.status_updated.emit("Done")
+        self.finished_ok.emit()
+
+    def _execute_tool_call(self, name: str, raw_arguments: str) -> tuple[str, bool, bool]:
+        """Executes one tool call and returns (json_content, actions_succeeded, had_failure)."""
+        try:
+            args = json.loads(raw_arguments) if raw_arguments else {}
+        except (json.JSONDecodeError, TypeError) as err:
+            return json.dumps({"success": False, "error": f"Invalid JSON arguments for {name}: {err}"}), False, True
+
+        if not isinstance(args, dict):
+            return json.dumps({"success": False, "error": f"Tool arguments for {name} must be a JSON object."}), False, True
+
+        if name == TOOL_READ_WORKFLOW:
+            self.status_updated.emit("Reading guide")
+            wf_name = str(args.get("workflow_name", "") or "")
+            res = read_workflow(wf_name)
+            return json.dumps(res), False, not res.get("success", False)
+
+        if name == TOOL_EXECUTE_ACTIONS:
+            self.status_updated.emit("Executing actions")
+            actions = args.get("actions")
+            if not isinstance(actions, list):
+                return json.dumps([{"success": False, "error": "Missing or invalid 'actions' list."}]), False, True
+
+            batch_results: list[dict] = []
+            had_failure = False
+            for action in actions:
+                if self.is_cancelled:
+                    break
+                if not isinstance(action, dict):
+                    res = {"success": False, "output": "", "error": "Each action must be an object.", "duration_ms": 0}
+                    batch_results.append(res)
+                    had_failure = True
+                    break
+                a_name = str(action.get("action_name", "") or "")
+                raw_args = action.get("args", [])
+                a_args = [str(x) for x in raw_args] if isinstance(raw_args, list) else []
+                a_app = action.get("target_app")
+                self.status_updated.emit(self._get_action_status(a_name, a_app))
+                res = self.action_controller.execute_action(a_name, a_args, a_app)
+                batch_results.append(res)
+                if not res.get("success", False):
+                    had_failure = True
+                    break
+            any_ok = any(r.get("success") for r in batch_results)
+            return json.dumps(batch_results), any_ok, had_failure
+
+        if name == TOOL_READ_SCREEN_OCR:
+            self.status_updated.emit(self._get_action_status(TOOL_READ_SCREEN_OCR))
+            res = read_screen_ocr(
+                target_app=args.get("target_app"),
+                region=args.get("region"),
+                action_controller=self.action_controller,
+            )
+            return json.dumps(res), False, not res.get("success", False)
+
+        if name == TOOL_CAPTURE_SCREEN:
+            self.status_updated.emit(self._get_action_status(TOOL_CAPTURE_SCREEN))
+            res = capture_screen(
+                target_app=args.get("target_app"),
+                region=args.get("region"),
+                action_controller=self.action_controller,
+            )
+            return json.dumps(res), False, not res.get("success", False)
+
+        self.status_updated.emit(f"Executing {name}" if name else "Executing tool")
+        return json.dumps({"success": False, "error": f"Unknown tool: {name}"}), False, True
+
     def run(self):
         if not self.client.is_configured():
             if not self.is_cancelled:
-                self.failed.emit("No GROQ_API_KEY set in .env")
+                err_msg = (
+                    self.client.configuration_error()
+                    if hasattr(self.client, "configuration_error")
+                    else "No GROQ_API_KEY set in .env"
+                )
+                self.failed.emit(err_msg)
             return
 
         workflow_catalog = get_workflow_catalog_prompt()
@@ -300,23 +421,26 @@ class AgentManager(QThread):
         prompt_parts.append(system_additions)
         system_content = "\n\n".join(part for part in prompt_parts if part)
         actions_executed = False
+        last_actions_failed = False
 
         while not self.is_cancelled:
-            if not self.history or self.history[-1]["role"] == "assistant":
-                break
+            with self._state_lock:
+                if not self.history or self.history[-1]["role"] == "assistant":
+                    break
 
             turn_messages = self._build_context_messages()
             if not turn_messages:
                 break
 
             messages = [{"role": "system", "content": system_content}] + turn_messages
+            assistant_msg = {"role": "assistant", "content": ""}
 
             try:
-                tool_calls_accumulator = {}
-                assistant_msg = {"role": "assistant", "content": ""}
-                self.history.append(assistant_msg)
-                self.session_history.append(assistant_msg)
-                self.history_updated.emit(self.session_history)
+                tool_calls_accumulator: dict[int, dict] = {}
+                with self._state_lock:
+                    self.history.append(assistant_msg)
+                    self.session_history.append(assistant_msg)
+                self._emit_history_updated()
 
                 for content_chunk, current_tool_calls in self.client.stream_chat(messages, tools, lambda: self.is_cancelled):
                     if self.is_cancelled:
@@ -332,77 +456,36 @@ class AgentManager(QThread):
 
                 if tool_calls_accumulator:
                     parsed_calls = []
-                    for idx, tc in sorted(tool_calls_accumulator.items()):
-                        try:
+                    for _idx, tc in sorted(tool_calls_accumulator.items()):
+                        if tc.get("id") and tc.get("name"):
                             parsed_calls.append({
                                 "id": tc["id"],
                                 "type": "function",
                                 "function": {
                                     "name": tc["name"],
-                                    "arguments": tc["arguments"] if tc["arguments"] else "{}"
-                                }
+                                    "arguments": tc.get("arguments") or "{}",
+                                },
                             })
-                        except Exception:
-                            pass
 
                     if parsed_calls:
                         assistant_msg["tool_calls"] = parsed_calls
-                        self.history_updated.emit(self.session_history)
+                        self._emit_history_updated()
 
-                        # Execute all tool calls
                         for call in parsed_calls:
                             if self.is_cancelled:
                                 break
                             fn = call.get("function", {})
                             name = fn.get("name", "")
-                            try:
-                                args = json.loads(fn.get("arguments", "{}"))
-                            except json.JSONDecodeError:
-                                args = {}
+                            result_content, did_actions, had_failure = self._execute_tool_call(
+                                name, fn.get("arguments", "{}")
+                            )
+                            if did_actions:
+                                actions_executed = True
+                            if name == TOOL_EXECUTE_ACTIONS:
+                                last_actions_failed = had_failure
 
-                            if name == "read_workflow":
-                                self.status_updated.emit("Reading guide")
-                                wf_name = args.get("workflow_name", "")
-                                res = read_workflow(wf_name)
-                                result_content = json.dumps(res)
-
-                            elif name == "execute_actions":
-                                self.status_updated.emit("Executing actions")
-                                actions = args.get("actions", [])
-                                batch_results = []
-                                for action in actions:
-                                    if self.is_cancelled:
-                                        break
-                                    a_name = action.get("action_name", "")
-                                    a_args = action.get("args", [])
-                                    a_app = action.get("target_app")
-                                    action_status = self._get_action_status(a_name, a_app)
-                                    self.status_updated.emit(action_status)
-                                    res = self.action_controller.execute_action(a_name, a_args, a_app)
-                                    batch_results.append(res)
-                                    if not res.get("success", False):
-                                        break
-                                if any(r.get("success") for r in batch_results):
-                                    actions_executed = True
-                                result_content = json.dumps(batch_results)
-
-                            elif name == "read_screen_ocr":
-                                self.status_updated.emit("Reading screen OCR")
-                                target_app = args.get("target_app")
-                                region = args.get("region")
-                                res = read_screen_ocr(target_app=target_app, region=region, action_controller=self.action_controller)
-                                result_content = json.dumps(res)
-
-                            elif name == "capture_screen":
-                                self.status_updated.emit("Capturing screen")
-                                target_app = args.get("target_app")
-                                region = args.get("region")
-                                res = capture_screen(target_app=target_app, region=region, action_controller=self.action_controller)
-                                result_content = json.dumps(res)
-
-                            else:
-                                self.status_updated.emit(f"Executing {name}" if name else "Executing tool")
-                                result_content = json.dumps({"success": False, "error": f"Unknown tool: {name}"})
+                            if self.is_cancelled:
+                                break
 
                             tool_msg = {
                                 "role": "tool",
@@ -410,41 +493,26 @@ class AgentManager(QThread):
                                 "tool_call_id": call["id"],
                                 "name": name,
                             }
-                            self.history.append(tool_msg)
-                            self.session_history.append(tool_msg)
-                            self.history_updated.emit(self.session_history)
+                            with self._state_lock:
+                                self.history.append(tool_msg)
+                                self.session_history.append(tool_msg)
+                            self._emit_history_updated()
 
-                        # Continue the loop to process tool output with LLM
                         continue
 
-                # If no tool calls, we are done with this turn
-                if not assistant_msg.get("content") or not assistant_msg["content"].strip():
-                    fallback_text = "Done, Boss."
-                    assistant_msg["content"] = fallback_text
-                    self.chunk.emit(fallback_text)
-                    self.history_updated.emit(self.session_history)
-
-                self.status_updated.emit("Done")
-                self.finished_ok.emit()
+                self._complete_turn_with_fallback(assistant_msg)
                 break
 
             except Exception as e:
                 if not self.is_cancelled:
-                    if actions_executed:
-                        # Desktop actions succeeded, but streaming the verbal confirmation failed.
-                        # Provide the fallback completion so the user is informed and spoken to.
-                        if not assistant_msg.get("content") or not assistant_msg["content"].strip():
-                            assistant_msg["content"] = "Done, Boss."
-                            self.chunk.emit("Done, Boss.")
-                            self.history_updated.emit(self.session_history)
-                        self.status_updated.emit("Done")
-                        self.finished_ok.emit()
+                    if actions_executed and not last_actions_failed:
+                        self._complete_turn_with_fallback(assistant_msg)
                     else:
-                        # Remove empty incomplete assistant message so it doesn't leave dangling empty NOTCH
                         if not assistant_msg.get("content"):
-                            if assistant_msg in self.history:
-                                self.history.remove(assistant_msg)
-                            if assistant_msg in self.session_history:
-                                self.session_history.remove(assistant_msg)
+                            with self._state_lock:
+                                if assistant_msg in self.history:
+                                    self.history.remove(assistant_msg)
+                                if assistant_msg in self.session_history:
+                                    self.session_history.remove(assistant_msg)
                         self.failed.emit(str(e))
                 break

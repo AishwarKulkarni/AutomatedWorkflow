@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
-from typing import Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +95,29 @@ KNOWN_APP_TARGETS: dict[str, AppTarget] = {
         window_title="ChatGPT",
     ),
 }
+
+# System tool target used internally by AHKBridge (not exposed as a user app in manifest)
+AUTOHOTKEY_TARGET = AppTarget(
+    name="AutoHotkey",
+    friendly_name="AutoHotkey v2",
+    binary_names=["AutoHotkey64.exe", "AutoHotkey.exe", "AutoHotkey32.exe"],
+    fallback_subpaths=[
+        ("PROGRAMFILES", os.path.join("AutoHotkey", "v2", "AutoHotkey64.exe")),
+        ("PROGRAMFILES", os.path.join("AutoHotkey", "v2", "AutoHotkey.exe")),
+        ("PROGRAMFILES", os.path.join("AutoHotkey", "AutoHotkey64.exe")),
+        ("PROGRAMFILES", os.path.join("AutoHotkey", "AutoHotkey.exe")),
+        ("PROGRAMFILES(X86)", os.path.join("AutoHotkey", "v2", "AutoHotkey32.exe")),
+        ("PROGRAMFILES(X86)", os.path.join("AutoHotkey", "AutoHotkey.exe")),
+        ("LOCALAPPDATA", os.path.join("Programs", "AutoHotkey", "v2", "AutoHotkey64.exe")),
+    ],
+)
+
+ACTIVE_WINDOW_ALIASES = frozenset({"a", "active", "foreground"})
+
+
+def is_active_window_target(app_identifier: str | None) -> bool:
+    """Returns True when app_identifier refers to the current foreground window."""
+    return bool(app_identifier and app_identifier.strip().lower() in ACTIVE_WINDOW_ALIASES)
 
 # Alias mapping to canonical target names
 _TARGET_ALIASES: dict[str, str] = {
@@ -376,6 +398,14 @@ class AppLocator:
             return fallback_match
 
         return None
+
+    def locate_target(self, target: AppTarget) -> str | None:
+        """Locate an explicit AppTarget specification using where.exe and fallback paths."""
+        for binary in target.binary_names:
+            matches = self.query_where(binary)
+            if matches:
+                return matches[0]
+        return self.scan_fallback_paths(target)
 
     def resolve(self, app_identifier: str) -> str:
         """

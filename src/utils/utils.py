@@ -1,6 +1,9 @@
 import sys
+import threading
+
 import keyboard
 from PyQt6.QtCore import QThread, pyqtSignal
+
 
 def _steal_windows_focus(hwnd):
     """On Windows, a background hotkey can't call SetForegroundWindow
@@ -10,6 +13,7 @@ def _steal_windows_focus(hwnd):
         return
     try:
         import ctypes
+
         user32 = ctypes.windll.user32
         user32.keybd_event(0x12, 0, 0, 0)      # Alt down
         user32.SetForegroundWindow(hwnd)
@@ -17,26 +21,40 @@ def _steal_windows_focus(hwnd):
     except Exception:
         pass
 
+
 class HotkeyThread(QThread):
     toggle = pyqtSignal()
     toggle_voice = pyqtSignal()
 
-    def run(self):
-        # Toggle UI using ctrl+space
-        keyboard.add_hotkey("ctrl+space", self.toggle.emit)
-        
-        # Voice toggle using backtick key (`)
+    def __init__(self):
+        super().__init__()
+        self._stop_event = threading.Event()
         self.key_pressed = False
-        
-        def on_press(e):
+
+    def stop(self):
+        """Unhook global hotkeys and wake the background thread for clean shutdown."""
+        self.key_pressed = False
+        try:
+            keyboard.unhook_all()
+        except Exception:
+            pass
+        self._stop_event.set()
+
+    def run(self):
+        self._stop_event.clear()
+        self.key_pressed = False
+
+        keyboard.add_hotkey("ctrl+space", self.toggle.emit)
+
+        def on_press(_e):
             if not self.key_pressed:
                 self.key_pressed = True
                 self.toggle_voice.emit()
-                
-        def on_release(e):
+
+        def on_release(_e):
             self.key_pressed = False
-                
+
         keyboard.on_press_key("`", on_press, suppress=True)
         keyboard.on_release_key("`", on_release, suppress=True)
-        
-        keyboard.wait()
+
+        self._stop_event.wait()

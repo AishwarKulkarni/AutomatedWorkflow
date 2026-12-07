@@ -1,41 +1,44 @@
+import logging
 import os
 import re
-import logging
+
+from config import INSTRUCTIONS_DIR as _DEFAULT_INSTRUCTIONS_DIR
 
 logger = logging.getLogger(__name__)
 
-INSTRUCTIONS_DIR = os.path.join(os.getcwd(), "instructions")
+INSTRUCTIONS_DIR = _DEFAULT_INSTRUCTIONS_DIR
+
 
 def _parse_frontmatter(content: str) -> tuple[dict, str]:
     """Extracts simple key-value YAML frontmatter and body."""
-    metadata = {}
+    metadata: dict[str, str] = {}
     body = content
-    if content.strip().startswith("---"):
-        parts = content.split("---", 2)
-        if len(parts) >= 3:
-            fm_text = parts[1]
-            body = parts[2].strip()
-            for line in fm_text.splitlines():
-                line = line.strip()
-                if line and ":" in line and not line.startswith("#"):
-                    k, v = line.split(":", 1)
-                    metadata[k.strip().lower()] = v.strip().strip("'\"")
+    match = re.match(r"^\s*---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$", content)
+    if match:
+        fm_text = match.group(1)
+        body = match.group(2).strip()
+        for line in fm_text.splitlines():
+            stripped = line.strip()
+            if stripped and ":" in stripped and not stripped.startswith("#"):
+                k, v = stripped.split(":", 1)
+                metadata[k.strip().lower()] = v.strip().strip("'\"")
     return metadata, body
+
 
 def scan_workflows() -> dict[str, dict]:
     """
     Scans the instructions/ directory and returns metadata for all .md files.
     Tolerates formatting errors without raising exceptions.
     """
-    workflows = {}
+    workflows: dict[str, dict] = {}
     if not os.path.exists(INSTRUCTIONS_DIR):
         try:
             os.makedirs(INSTRUCTIONS_DIR, exist_ok=True)
         except OSError as e:
-            logger.warning(f"Could not create instructions directory: {e}")
+            logger.warning("Could not create instructions directory: %s", e)
             return workflows
 
-    for filename in os.listdir(INSTRUCTIONS_DIR):
+    for filename in sorted(os.listdir(INSTRUCTIONS_DIR)):
         if not filename.endswith(".md"):
             continue
 
@@ -51,7 +54,6 @@ def scan_workflows() -> dict[str, dict]:
             description = metadata.get("description", "").strip()
 
             if not description:
-                # Fallback: grab the first non-header sentence from body
                 for line in body.splitlines():
                     cleaned = line.strip()
                     if cleaned and not cleaned.startswith("#") and not cleaned.startswith("-"):
@@ -62,14 +64,16 @@ def scan_workflows() -> dict[str, dict]:
 
             workflows[name.lower()] = {
                 "name": name,
+                "stem": stem.lower(),
                 "file_path": file_path,
                 "description": description,
-                "content": content
+                "content": content,
             }
         except Exception as e:
-            logger.warning(f"Failed to parse workflow file {filename}: {e}")
+            logger.warning("Failed to parse workflow file %s: %s", filename, e)
 
     return workflows
+
 
 def get_workflow_catalog_prompt() -> str:
     """Generates the Available Workflows block for the LLM system prompt."""
@@ -83,44 +87,51 @@ def get_workflow_catalog_prompt() -> str:
 
     catalog = [
         "## Available Workflows\n",
-        "You are strictly allowed to execute desktop automation ONLY if the user request matches one of these workflows:\n"
+        "You are allowed to execute desktop automation ONLY if the user request matches one of these workflows:\n",
     ]
     for wf in workflows.values():
         catalog.append(f"- **{wf['name']}**: {wf['description']}\n")
-
-    catalog.append(
-        "\nIMPORTANT CATALOG GUIDANCE:\n"
-        "- The workflows above represent desktop automation skills you can perform with tools.\n"
-        "- Do NOT proactively recite or list your workflows unless the user specifically asks what you can do, what apps you support, or what workflows you have.\n"
-        "- For casual greetings, questions, or normal conversation, chat naturally and warmly like a friend. Do NOT mention workflows or recite your app list unless asked.\n"
-        "- If the user asks you to automate or perform an action on the computer that does NOT match any workflow above, politely and casually let them know you don't know how to do that yet on the desktop, without reciting the full catalog unless they ask.\n\n"
-    )
+    catalog.append("\n")
     return "".join(catalog)
+
 
 def read_workflow(workflow_name: str) -> dict:
     """Reads and returns the workflow markdown content."""
     workflows = scan_workflows()
     key = workflow_name.strip().lower()
+    if key.endswith(".md"):
+        key = key[:-3]
 
-    # Exact match or match by stem
     matched = workflows.get(key)
     if not matched:
-        # Check if user passed filename or partial name
-        for k, v in workflows.items():
-            if k in key or key in k:
-                matched = v
+        for wf in workflows.values():
+            if wf.get("stem") == key:
+                matched = wf
                 break
+
+    if not matched and key:
+        partial_matches = [
+            wf for k, wf in workflows.items()
+            if key in k or k in key or key in wf.get("stem", "")
+        ]
+        if len(partial_matches) == 1:
+            matched = partial_matches[0]
+        elif len(partial_matches) > 1:
+            names = ", ".join(wf["name"] for wf in partial_matches)
+            return {
+                "success": False,
+                "error": f"Workflow '{workflow_name}' is ambiguous. Matching workflows: {names}",
+            }
 
     if not matched:
         available = ", ".join(workflows.keys()) if workflows else "None"
         return {
             "success": False,
-            "error": f"Workflow '{workflow_name}' not found. Available workflows: {available}"
+            "error": f"Workflow '{workflow_name}' not found. Available workflows: {available}",
         }
 
     return {
         "success": True,
         "workflow_name": matched["name"],
-        "content": matched["content"]
+        "content": matched["content"],
     }
-

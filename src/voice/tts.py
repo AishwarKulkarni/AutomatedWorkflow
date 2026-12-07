@@ -1,14 +1,24 @@
 from dataclasses import dataclass
 import asyncio
+import io
 import logging
 import os
 import re
-import tempfile
+import threading
 from typing import Optional
 
+import av
 import edge_tts
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, QUrl
-from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+import numpy as np
+import sounddevice as sd
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+
+from .audio_utils import (
+    AUDIO_SAMPLE_RATE,
+    AEC_FRAME_SAMPLES,
+    EchoReferenceBuffer,
+    create_output_stream,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +35,6 @@ _FULL_VOICE_RE = re.compile(r"^Microsoft Server Speech Text to Speech Voice \(.+
 def strip_html(text: str) -> str:
     """Remove simple HTML tags from text before speech synthesis."""
     return _HTML_TAG_RE.sub("", text)
-
-
-def _remove_file(file_path: Optional[str]) -> None:
-    """Delete a temporary audio file if it exists, ignoring OS cleanup errors."""
-    if file_path and os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-        except OSError:
-            pass
 
 
 def _normalize_voice(raw: Optional[str]) -> str:
@@ -72,6 +73,27 @@ def _normalize_signed_setting(
     return f"{sign}{number}{unit}"
 
 
+def decode_mp3_to_pcm(mp3_bytes: bytes, target_rate: int = AUDIO_SAMPLE_RATE) -> np.ndarray:
+    """Decode in-memory MP3 audio bytes into 1D float32 mono PCM at target_rate."""
+    if not mp3_bytes:
+        return np.empty(0, dtype=np.float32)
+
+    chunks: list[np.ndarray] = []
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=target_rate)
+    with av.open(io.BytesIO(mp3_bytes), mode="r", format="mp3") as container:
+        for frame in container.decode(audio=0):
+            for out_frame in resampler.resample(frame):
+                arr = out_frame.to_ndarray()
+                chunks.append(np.asarray(arr, dtype=np.float32).reshape(-1))
+        for out_frame in resampler.resample(None):
+            arr = out_frame.to_ndarray()
+            chunks.append(np.asarray(arr, dtype=np.float32).reshape(-1))
+
+    if not chunks:
+        return np.empty(0, dtype=np.float32)
+    return np.clip(np.concatenate(chunks), -1.0, 1.0).astype(np.float32, copy=False)
+
+
 @dataclass
 class TTSConfig:
     """Configuration settings for Notch Text-to-Speech synthesis."""
@@ -99,7 +121,7 @@ class TTSConfig:
 
 
 class TTSWorker(QThread):
-    finished = pyqtSignal(str)
+    synthesized = pyqtSignal(object)
     failed = pyqtSignal(str)
 
     def __init__(
@@ -118,12 +140,8 @@ class TTSWorker(QThread):
         self.volume = volume
 
     def run(self):
-        temp_file = None
         loop = None
         try:
-            fd, temp_file = tempfile.mkstemp(suffix=".mp3")
-            os.close(fd)
-
             communicate = edge_tts.Communicate(
                 self.text,
                 self.voice,
@@ -132,14 +150,24 @@ class TTSWorker(QThread):
                 pitch=self.pitch,
             )
 
-            # Create a new event loop for this thread
+            async def _collect_mp3() -> bytes:
+                buf = bytearray()
+                async for chunk in communicate.stream():
+                    if chunk.get("type") == "audio":
+                        data = chunk.get("data")
+                        if data:
+                            buf.extend(data)
+                return bytes(buf)
+
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            loop.run_until_complete(communicate.save(temp_file))
+            mp3_bytes = loop.run_until_complete(_collect_mp3())
+            pcm = decode_mp3_to_pcm(mp3_bytes, target_rate=AUDIO_SAMPLE_RATE)
+            if pcm.size == 0:
+                raise RuntimeError("TTS synthesis produced empty audio.")
 
-            self.finished.emit(temp_file)
+            self.synthesized.emit(pcm)
         except Exception as e:
-            _remove_file(temp_file)
             self.failed.emit(str(e))
         finally:
             if loop is not None:
@@ -147,20 +175,34 @@ class TTSWorker(QThread):
 
 
 class TTSManager(QObject):
+    """Synthesizes speech via edge-tts and plays PCM via sounddevice with AEC reference."""
+
     playback_started = pyqtSignal()
     playback_finished = pyqtSignal()
+    _pcm_drained = pyqtSignal(int)
 
-    def __init__(self, config: Optional[TTSConfig] = None):
+    def __init__(
+        self,
+        config: Optional[TTSConfig] = None,
+        echo_ref: Optional[EchoReferenceBuffer] = None,
+    ):
         super().__init__()
         self.config = config or TTSConfig.from_env()
-        self.player = QMediaPlayer()
-        self.audio_output = QAudioOutput()
-        self.player.setAudioOutput(self.audio_output)
-        self.player.mediaStatusChanged.connect(self._on_media_status)
-        self._current_file: Optional[str] = None
+        self.echo_ref = echo_ref or EchoReferenceBuffer()
+        self._lock = threading.Lock()
+        self._stream = None
+        self._pcm_data: Optional[np.ndarray] = None
+        self._pcm_pos = 0
+        self._playback_id = 0
         self._request_id = 0
         self._active_workers: set[TTSWorker] = set()
+        self._is_active = False
         self.worker: Optional[TTSWorker] = None
+        self._pcm_drained.connect(self._on_pcm_drained)
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._is_active
 
     def speak(self, text: str):
         clean_text = strip_html(text).strip()
@@ -170,6 +212,7 @@ class TTSManager(QObject):
         self.stop()
         self._request_id += 1
         req_id = self._request_id
+        self._is_active = True
 
         worker = TTSWorker(
             clean_text,
@@ -180,8 +223,8 @@ class TTSManager(QObject):
         )
         self.worker = worker
         self._active_workers.add(worker)
-        worker.finished.connect(
-            lambda path, rid=req_id, w=worker: self._on_synthesized(path, rid, w)
+        worker.synthesized.connect(
+            lambda pcm, rid=req_id, w=worker: self._on_synthesized(pcm, rid, w)
         )
         worker.failed.connect(
             lambda err, rid=req_id, w=worker: self._on_worker_failed(err, rid, w)
@@ -189,38 +232,116 @@ class TTSManager(QObject):
         worker.start()
 
     def stop(self):
+        was_active = self._is_active or self._stream is not None
         self._request_id += 1
-        self.player.stop()
-        _remove_file(self._current_file)
-        self._current_file = None
-        self.playback_finished.emit()
+        self._is_active = False
+        self._close_stream()
+        self.echo_ref.clear()
+        if was_active:
+            self.playback_finished.emit()
 
-    def _on_synthesized(self, file_path: str, request_id: int, worker: TTSWorker):
+    def shutdown(self, timeout_ms: int = 1000):
+        """Stop playback and wait briefly for any running TTS worker threads."""
+        self.stop()
+        for worker in list(self._active_workers):
+            if worker.isRunning():
+                worker.wait(timeout_ms)
+            self._active_workers.discard(worker)
+
+    def _close_stream(self):
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+            self._pcm_data = None
+            self._pcm_pos = 0
+            self._playback_id += 1
+
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+
+    def _output_callback(self, outdata, frames, _time_info, _status):
+        block = np.zeros(frames, dtype=np.float32)
+        finished = False
+        playback_id = 0
+
+        with self._lock:
+            playback_id = self._playback_id
+            data = self._pcm_data
+            if data is None or self._pcm_pos >= data.size:
+                finished = True
+            else:
+                remaining = data.size - self._pcm_pos
+                take = min(frames, remaining)
+                block[:take] = data[self._pcm_pos : self._pcm_pos + take]
+                self._pcm_pos += take
+                if self._pcm_pos >= data.size:
+                    finished = True
+
+        outdata[:, 0] = block
+        self.echo_ref.push(block)
+
+        if finished:
+            self._pcm_drained.emit(playback_id)
+            raise sd.CallbackStop()
+
+    def _on_pcm_drained(self, playback_id: int):
+        with self._lock:
+            if playback_id != self._playback_id:
+                return
+        self._close_stream()
+        self.echo_ref.clear()
+        if self._is_active:
+            self._is_active = False
+            self.playback_finished.emit()
+
+    def _on_synthesized(self, pcm: np.ndarray, request_id: int, worker: TTSWorker):
         self._cleanup_worker(worker)
         if request_id != self._request_id:
-            _remove_file(file_path)
             return
 
-        _remove_file(self._current_file)
-        self._current_file = file_path
-        url = QUrl.fromLocalFile(file_path)
-        self.player.setSource(url)
-        self.player.play()
-        self.playback_started.emit()
+        self._close_stream()
+        self.echo_ref.clear()
+
+        pcm_1d = np.asarray(pcm, dtype=np.float32).reshape(-1)
+        if pcm_1d.size == 0:
+            self._is_active = False
+            self.playback_finished.emit()
+            return
+
+        try:
+            with self._lock:
+                self._pcm_data = pcm_1d
+                self._pcm_pos = 0
+                self._playback_id += 1
+            stream = create_output_stream(
+                callback=self._output_callback,
+                samplerate=AUDIO_SAMPLE_RATE,
+                blocksize=AEC_FRAME_SAMPLES * 3,
+            )
+            with self._lock:
+                self._stream = stream
+            stream.start()
+            self.playback_started.emit()
+        except Exception as exc:
+            logger.warning("TTS audio output error: %s", exc)
+            self._close_stream()
+            self.echo_ref.clear()
+            self._is_active = False
+            self.playback_finished.emit()
 
     def _on_worker_failed(self, error: str, request_id: int, worker: TTSWorker):
         self._cleanup_worker(worker)
         if request_id == self._request_id:
-            print(f"TTS Error: {error}")
+            self._is_active = False
+            logger.warning("TTS Error: %s", error)
+            self.playback_finished.emit()
 
     def _cleanup_worker(self, worker: TTSWorker):
-        if worker.isRunning() is True:
+        if worker.isRunning():
             QTimer.singleShot(50, lambda w=worker: self._cleanup_worker(w))
             return
         self._active_workers.discard(worker)
-
-    def _on_media_status(self, status):
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
-            self.playback_finished.emit()
-            _remove_file(self._current_file)
-            self._current_file = None

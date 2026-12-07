@@ -6,9 +6,11 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from config import DEFAULT_MEMORY_PATH as _CONFIG_MEMORY_PATH
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_MEMORY_PATH = os.path.join("conversations", "Memory.md")
+DEFAULT_MEMORY_PATH = _CONFIG_MEMORY_PATH
 MAX_MEMORY_CHARS = 4000
 MAX_TRANSCRIPT_CHARS = 8000
 

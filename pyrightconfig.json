@@ -1,3 +1,12 @@
 {
-  "extraPaths": ["src"]
+  "include": ["src", "tests"],
+  "exclude": ["**/__pycache__", "venv"],
+  "venvPath": ".",
+  "venv": "venv",
+  "executionEnvironments": [
+    {
+      "root": ".",
+      "extraPaths": ["src"]
+    }
+  ]
 }

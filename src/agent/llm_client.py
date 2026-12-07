@@ -1,22 +1,53 @@
-import os
 import json
+import os
 import time
-import requests
 from typing import Iterator, Tuple
+
+import requests
+
+from config import MISSING_API_KEY_ERROR, MISSING_MODEL_ERROR
+
 
 class LLMClient:
     """Client for communicating with the Groq API."""
+
     MAX_RATE_LIMIT_RETRIES = 3
     RATE_LIMIT_RETRY_SECONDS = 2
     MAX_RETRY_DELAY_SECONDS = 30
 
     def __init__(self):
         self.api_key = os.getenv("GROQ_API_KEY")
-        self.model = os.getenv("GROQ_MODEL", "")
+        self.model = os.getenv("GROQ_MODEL", "").strip()
         self.api_url = "https://api.groq.com/openai/v1/chat/completions"
 
     def is_configured(self) -> bool:
-        return bool(self.api_key)
+        return bool(self.api_key and self.model)
+
+    def configuration_error(self) -> str:
+        if not self.api_key:
+            return MISSING_API_KEY_ERROR
+        if not self.model:
+            return MISSING_MODEL_ERROR
+        return ""
+
+    def _build_headers(self) -> dict[str, str]:
+        err = self.configuration_error()
+        if err:
+            raise ValueError(err)
+        return {"Authorization": f"Bearer {self.api_key}"}
+
+    def _post_request(
+        self,
+        messages: list[dict],
+        stream: bool,
+        timeout: int,
+        tools: list[dict] | None = None,
+    ) -> requests.Response:
+        headers = self._build_headers()
+        payload: dict = {"model": self.model, "messages": messages, "stream": stream}
+        if tools is not None:
+            payload["tools"] = tools
+        return requests.post(self.api_url, headers=headers, json=payload, stream=stream, timeout=timeout)
 
     @staticmethod
     def _response_error(response: requests.Response) -> str:
@@ -55,18 +86,13 @@ class LLMClient:
         Streams chat responses.
         Yields (chunk_text, tool_calls_dict) where tool_calls_dict is populated if any occur.
         """
-        if not self.is_configured():
-            raise ValueError("No GROQ_API_KEY set in .env")
-
-        headers = {"Authorization": f"Bearer {self.api_key}"}
-        payload = {"model": self.model, "messages": messages, "stream": True, "tools": tools}
-        tool_calls = {}
+        tool_calls: dict[int, dict] = {}
 
         for attempt in range(self.MAX_RATE_LIMIT_RETRIES + 1):
             if is_cancelled_func():
                 return
 
-            response = requests.post(self.api_url, headers=headers, json=payload, stream=True, timeout=60)
+            response = self._post_request(messages, stream=True, timeout=60, tools=tools)
             if response.status_code == 429 and attempt < self.MAX_RATE_LIMIT_RETRIES:
                 retry_after = response.headers.get("Retry-After")
                 try:
@@ -92,32 +118,47 @@ class LLMClient:
                             break
                         if not line:
                             continue
-                        line = line.decode("utf-8")
-                        if not line.startswith("data: "):
+                        line_str = line.decode("utf-8", errors="replace")
+                        if not line_str.startswith("data: "):
                             continue
-                        payload_str = line[6:]
+                        payload_str = line_str[6:]
                         if payload_str == "[DONE]":
                             break
 
                         try:
-                            delta = json.loads(payload_str)["choices"][0]["delta"]
+                            chunk_obj = json.loads(payload_str)
+                            choices = chunk_obj.get("choices") or []
+                            if not choices:
+                                continue
+                            delta = choices[0].get("delta") or {}
 
-                            content_chunk = delta.get("content", "")
+                            content_chunk = delta.get("content") or ""
 
-                            if "tool_calls" in delta:
-                                for tc in delta["tool_calls"]:
-                                    idx = tc["index"]
+                            raw_tool_calls = delta.get("tool_calls") or []
+                            if isinstance(raw_tool_calls, list):
+                                for tc in raw_tool_calls:
+                                    if not isinstance(tc, dict):
+                                        continue
+                                    idx = tc.get("index", 0)
+                                    fn_info = tc.get("function") or {}
                                     if idx not in tool_calls:
                                         tool_calls[idx] = {
                                             "id": tc.get("id"),
-                                            "name": tc.get("function", {}).get("name", ""),
-                                            "arguments": ""
+                                            "name": fn_info.get("name") or "",
+                                            "arguments": "",
                                         }
-                                    if "function" in tc and "arguments" in tc["function"]:
-                                        tool_calls[idx]["arguments"] += tc["function"]["arguments"]
+                                    else:
+                                        if tc.get("id"):
+                                            tool_calls[idx]["id"] = tc["id"]
+                                        if fn_info.get("name"):
+                                            tool_calls[idx]["name"] = fn_info["name"]
+
+                                    arg_chunk = fn_info.get("arguments")
+                                    if isinstance(arg_chunk, str) and arg_chunk:
+                                        tool_calls[idx]["arguments"] += arg_chunk
 
                             yield content_chunk, tool_calls
-                        except (json.JSONDecodeError, KeyError, IndexError):
+                        except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
                             pass
             finally:
                 response.close()
@@ -125,16 +166,11 @@ class LLMClient:
 
     def complete_chat(self, messages: list[dict], timeout: int = 10) -> str:
         """Executes a synchronous non-streaming chat completion for lightweight background tasks."""
-        if not self.is_configured():
-            raise ValueError("No GROQ_API_KEY set in .env")
-
-        headers = {"Authorization": f"Bearer {self.api_key}"}
-        payload = {"model": self.model, "messages": messages, "stream": False}
-        response = requests.post(self.api_url, headers=headers, json=payload, timeout=timeout)
+        response = self._post_request(messages, stream=False, timeout=timeout)
         try:
             if not response.ok:
                 raise RuntimeError(self._response_error(response))
             data = response.json()
-            return data["choices"][0]["message"].get("content", "") or ""
+            return data["choices"][0]["message"].get("content") or ""
         finally:
             response.close()

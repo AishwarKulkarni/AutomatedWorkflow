@@ -1,19 +1,42 @@
 #Requires AutoHotkey v2.0
 
+; Ensures TargetApp (when specified and not "A") is active before simulating input.
+_EnsureTargetActive() {
+    global TargetApp
+    if (TargetApp = "" || TargetApp = "A") {
+        return
+    }
+    if !WinActive(TargetApp) {
+        if !WinExist(TargetApp) {
+            throw Error("Target window not found: " TargetApp)
+        }
+        if (WinGetMinMax(TargetApp) = -1) {
+            WinRestore(TargetApp)
+        }
+        WinActivate(TargetApp)
+        if !WinWaitActive(TargetApp, , 2) {
+            throw Error("Could not activate target window: " TargetApp)
+        }
+    }
+}
+
 ; Clicks at a specific coordinate and waits briefly
 ClickAt(x, y) {
+    _EnsureTargetActive()
     Click(x, y)
     Sleep(500)
 }
 
 ; Toggles Windows Voice Typing (Win + H)
 ToggleVoiceTyping() {
+    _EnsureTargetActive()
     Send("#h")
     Sleep(500)
 }
 
 ; Sends a keyboard shortcut
 SendShortcut(shortcut) {
+    _EnsureTargetActive()
     Send(shortcut)
     Sleep(500)
 }
@@ -43,6 +66,7 @@ CopyToClipboard(data) {
 
 ; Pastes the current clipboard content
 Paste() {
+    _EnsureTargetActive()
     Send("^v")
     Sleep(500)
 }
@@ -50,25 +74,28 @@ Paste() {
 ; Brings the target application to the foreground, launching it if necessary
 FocusApp() {
     global TargetApp, TargetExec
+    if (TargetApp = "") {
+        throw Error("No target application specified for FocusApp.")
+    }
+
     if !WinActive(TargetApp) {
         if !WinExist(TargetApp) {
             if (TargetExec = "") {
                 ShowMessage("Error: No _Exec path defined for: " TargetApp)
                 SetTimer(ClearMessage, -3000)
-                return false
+                throw Error("No executable path defined for: " TargetApp)
             }
             try {
                 Run(TargetExec)
-            } catch {
+            } catch as runErr {
                 ShowMessage("Error: Could not launch " TargetExec)
                 SetTimer(ClearMessage, -3000)
-                return false
+                throw Error("Could not launch " TargetExec ": " runErr.Message)
             }
             if !WinWait(TargetApp, , 10) {
                 ShowMessage("Error: Application did not start in time.")
-                Sleep(3000)
-                ClearMessage()
-                return false
+                SetTimer(ClearMessage, -3000)
+                throw Error("Application did not start in time: " TargetApp)
             }
             WinActivate(TargetApp)
         } else {
@@ -79,9 +106,8 @@ FocusApp() {
         }
         if !WinWaitActive(TargetApp, , 2) {
             ShowMessage("Error: Could not activate target application.")
-            Sleep(3000)
-            ClearMessage()
-            return false
+            SetTimer(ClearMessage, -3000)
+            throw Error("Could not activate target application: " TargetApp)
         }
     }
     Sleep(500)
@@ -89,6 +115,7 @@ FocusApp() {
 }
 
 ClearTextField() {
+    _EnsureTargetActive()
     oldClip := A_Clipboard
     A_Clipboard := ""
     Send("^a^c")
@@ -106,13 +133,14 @@ ClearTextField() {
 
 ; Types literal text
 TypeText(text) {
+    _EnsureTargetActive()
     SendText(text)
     Sleep(500)
 }
 
 ; ── OCR Perception Primitives ──────────────────────────────────────────────────
 
-; Helper to resolve target window and calculate cropping options
+; Helper to resolve target window and calculate client-relative cropping options
 _GetOcrTargetAndOptions(region := "") {
     global TargetApp
     targetWin := ""
@@ -123,62 +151,81 @@ _GetOcrTargetAndOptions(region := "") {
     }
 
     opts := {}
+    hasCrop := false
 
     if (targetWin != "" && region != "") {
         normRegion := Trim(region)
-        if (normRegion = "chat_panel") {
+        if (StrLower(normRegion) = "chat_panel") {
             normRegion := "right:35%"
         }
 
         ; Directional percentage (e.g. right:35%, left:30%, top:25%, bottom:50%)
-        if (RegExMatch(normRegion, "i)^(right|left|top|bottom)\s*[:=_-]?\s*(\d+(?:\.\d+)?)%?$", &m)) {
+        if (RegExMatch(normRegion, "i)^(right|left|top|bottom)\s*[:=_-]?\s*(\d+(?:\.\d+)?)\s*(%?)$", &m)) {
             try {
                 WinGetClientPos(&cx, &cy, &cw, &ch, targetWin)
                 side := StrLower(m[1])
                 pct := Float(m[2])
-                if (pct > 1.0)
+                hasPercent := (m[3] != "")
+                if (hasPercent || pct > 1.0)
                     pct := pct / 100.0
                 pct := Max(0.01, Min(1.0, pct))
 
                 if (side = "right") {
                     w := Max(10, Round(cw * pct))
                     opts := { x: Max(0, cw - w), y: 0, w: w, h: ch }
+                    hasCrop := true
                 } else if (side = "left") {
                     w := Max(10, Round(cw * pct))
                     opts := { x: 0, y: 0, w: w, h: ch }
+                    hasCrop := true
                 } else if (side = "top") {
                     h := Max(10, Round(ch * pct))
                     opts := { x: 0, y: 0, w: cw, h: h }
+                    hasCrop := true
                 } else if (side = "bottom") {
                     h := Max(10, Round(ch * pct))
                     opts := { x: 0, y: Max(0, ch - h), w: cw, h: h }
+                    hasCrop := true
                 }
             } catch {
                 opts := {}
+                hasCrop := false
             }
         }
         ; Coordinate rectangle [x, y, w, h]
         else if (RegExMatch(normRegion, "^\s*\[?\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]?\s*$", &m)) {
             opts := { x: Integer(m[1]), y: Integer(m[2]), w: Integer(m[3]), h: Integer(m[4]) }
+            hasCrop := true
         }
     }
 
-    return { targetWin: targetWin, opts: opts }
+    return { targetWin: targetWin, opts: opts, hasCrop: hasCrop }
+}
+
+; Shared helper for ReadWindowText and WaitForText
+_CaptureWindowOrDesktopOcr(info) {
+    if (info.targetWin != "" && WinExist(info.targetWin)) {
+        prevMode := A_CoordModePixel
+        CoordMode("Pixel", "Client")
+        try {
+            return OCR.FromWindow(info.targetWin, info.opts)
+        } finally {
+            CoordMode("Pixel", prevMode)
+        }
+    }
+    return OCR.FromDesktop({})
 }
 
 ; Extracts recognized text from the target application window (or specified region)
 ReadWindowText(region := "") {
     info := _GetOcrTargetAndOptions(region)
     try {
-        if (info.targetWin != "") {
-            result := OCR.FromWindow(info.targetWin, info.opts)
-        } else {
-            result := OCR.FromDesktop(info.opts)
-        }
+        result := _CaptureWindowOrDesktopOcr(info)
         return Trim(result.Text)
     } catch as err {
         try {
-            result := OCR.FromDesktop(info.opts)
+            ; Desktop fallback intentionally omits window-client-relative crop options
+            result := OCR.FromDesktop({})
             return Trim(result.Text)
         } catch as dErr {
             throw Error("OCR capture failed: " err.Message)
@@ -201,12 +248,7 @@ WaitForText(text, timeoutSec := 60, region := "") {
 
     loop {
         try {
-            if (info.targetWin != "" && WinExist(info.targetWin)) {
-                result := OCR.FromWindow(info.targetWin, info.opts)
-            } else {
-                result := OCR.FromDesktop(info.opts)
-            }
-
+            result := _CaptureWindowOrDesktopOcr(info)
             if (InStr(result.Text, needle, false)) {
                 ClearMessage()
                 return 1

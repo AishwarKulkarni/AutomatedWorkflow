@@ -22,6 +22,22 @@ SetWorkingDir(A_InitialWorkingDir)
 global TargetApp := ""
 global TargetExec := ""
 
+; Explicit allowlist of actions callable from Python IPC
+global AllowedActions := Map(
+    "FocusApp", FocusApp,
+    "TypeText", TypeText,
+    "CopyToClipboard", CopyToClipboard,
+    "Paste", Paste,
+    "ClickAt", ClickAt,
+    "SendShortcut", SendShortcut,
+    "ShowMessage", ShowMessage,
+    "ClearMessage", ClearMessage,
+    "ClearTextField", ClearTextField,
+    "ToggleVoiceTyping", ToggleVoiceTyping,
+    "ReadWindowText", ReadWindowText,
+    "WaitForText", WaitForText
+)
+
 ; Open stdin for reading and stdout for writing (UTF-8)
 stdin := FileOpen("*", "r", "UTF-8")
 stdout := FileOpen("*", "w", "UTF-8")
@@ -54,23 +70,36 @@ loop {
         continue
     }
 
-    ; ── Resolve target_app → global TargetApp / TargetExec ──────────────────
+    ; ── Resolve target_app / target_win / target_exec ────────────────────────
     TargetApp := ""
     TargetExec := ""
-    if (cmd.Has("target_app") && cmd["target_app"] != "") {
-        rawTarget := cmd["target_app"]
-        ; Dereference the AHK variable name (e.g. "App_Notepad" → window title string)
-        if IsSet(%rawTarget%) {
-            TargetApp := %rawTarget%
+
+    if (cmd.Has("target_win") && cmd["target_win"] != "") {
+        TargetApp := cmd["target_win"]
+    } else if (cmd.Has("target_app") && cmd["target_app"] != "") {
+        rawTarget := String(cmd["target_app"])
+        lowerTarget := StrLower(Trim(rawTarget))
+        if (lowerTarget = "a" || lowerTarget = "active" || lowerTarget = "foreground") {
+            TargetApp := "A"
+        } else if (RegExMatch(rawTarget, "^[A-Za-z_][A-Za-z0-9_]*$")) {
+            try {
+                if IsSet(%rawTarget%) {
+                    TargetApp := %rawTarget%
+                } else {
+                    TargetApp := rawTarget
+                }
+                execVar := rawTarget "_Exec"
+                if IsSet(%execVar%) {
+                    TargetExec := %execVar%
+                }
+            } catch {
+                TargetApp := rawTarget
+            }
         } else {
-            TargetApp := rawTarget   ; fall back to literal string if not a known var
-        }
-        execVar := rawTarget "_Exec"
-        if IsSet(%execVar%) {
-            TargetExec := %execVar%
+            TargetApp := rawTarget
         }
     }
-    ; Allow Python to pass dynamically resolved target_exec directly
+
     if (cmd.Has("target_exec") && cmd["target_exec"] != "") {
         TargetExec := cmd["target_exec"]
     }
@@ -81,27 +110,22 @@ loop {
         continue
     }
 
-    actionName := cmd["action"]
-    args := cmd.Has("args") ? cmd["args"] : []
+    actionName := String(cmd["action"])
+    args := cmd.Has("args") && IsObject(cmd["args"]) ? cmd["args"] : []
 
-    ; Resolve action name to a function reference — unknown names are caught here
-    fn := ""
-    try {
-        fn := %actionName%
-    } catch {
+    if (!AllowedActions.Has(actionName)) {
         _WriteResult(stdout, false, "", "Unknown action: " actionName, A_TickCount - startMs)
         continue
     }
 
-    if (Type(fn) != "Func") {
-        _WriteResult(stdout, false, "", "'" actionName "' is not a callable function", A_TickCount - startMs)
-        continue
-    }
-
-    ; Call the action, capturing any non-empty return value as output
+    fn := AllowedActions[actionName]
     output := ""
     try {
         retVal := fn(args*)
+        if (actionName = "FocusApp" && !retVal) {
+            _WriteResult(stdout, false, "", "FocusApp failed for target: " TargetApp, A_TickCount - startMs)
+            continue
+        }
         if (retVal != "" && retVal != 0 && retVal != false) {
             output := String(retVal)
         }

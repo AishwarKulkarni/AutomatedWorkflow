@@ -4,8 +4,6 @@ from unittest.mock import MagicMock
 
 import numpy as np
 from faster_whisper.vad import get_vad_model
-
-from automation.action_controller import ActionController
 from voice.audio_utils import (
     AEC_FRAME_SAMPLES,
     AUDIO_SAMPLE_RATE,
@@ -226,10 +224,10 @@ def test_transcriber_continuous_utterance_and_barge_in_and_inactivity(qapp, monk
 
 
 def test_notch_ui_mic_states_stop_phrases_and_ctrl_space_behavior(qapp, monkeypatch):
-    from ui.ui import Notch
+    from PyQt6.QtGui import QColor
 
-    monkeypatch.setattr(ActionController, "start", lambda self: None)
-    monkeypatch.setattr(ActionController, "stop", lambda self: None)
+    from ui.ui import ACCENT, Notch
+
     monkeypatch.setattr("ui.ui.HotkeyThread", lambda *a, **kw: MagicMock())
 
     fake_tts = MagicMock()
@@ -247,35 +245,69 @@ def test_notch_ui_mic_states_stop_phrases_and_ctrl_space_behavior(qapp, monkeypa
     assert win.status_label.text() == ""
     assert not win.wave_widget.isVisible()
 
-    # Toggle Mic ON -> "Idle"
+    # Toggle Mic ON -> flat white line in WaveWidget
     win.toggle_mic()
     assert win._is_mic_enabled() is True
-    assert win.status_label.text() == "Idle"
-    assert not win.wave_widget.isVisible()
+    assert win.status_label.text() == ""
+    assert win.wave_widget.isVisible()
+    assert win.wave_widget._animated is False
+    assert win.wave_widget._color == QColor("#FFFFFF")
+    assert not win.wave_widget.timer.isActive()
 
-    # Hearing user speech -> "Listening"
+    # Hearing user speech -> animated white WaveWidget
     win.voice._set_mic_state("listening")
     win._on_mic_state_changed("listening")
-    assert win.status_label.text() == "Listening"
-    assert not win.wave_widget.isVisible()
+    assert win.status_label.text() == ""
+    assert win.wave_widget.isVisible()
+    assert win.wave_widget._animated is True
+    assert win.wave_widget._color == QColor("#FFFFFF")
+    assert win.wave_widget.timer.isActive()
 
-    # AI speaking -> WaveWidget animates when collapsed; returns straight to "Idle" after
+    # Agent status text hides WaveWidget cleanly without spiking collapsed minimum width
+    win._update_collapsed_state(animated=False)
+    win._on_status_updated("Thinking...", "Thinking")
+    qapp.processEvents()
+    assert win.status_label.text() == "Thinking"
+    assert not win.wave_widget.isVisible()
+    assert win.minimumWidth() < 200
+    win._dismiss_status()
+    assert win.status_label.text() == ""
+    assert win.wave_widget.isVisible()
+    assert win.wave_widget._animated is True
+    assert win.wave_widget._color == QColor("#FFFFFF")
+
+    # AI speaking -> green WaveWidget animates when collapsed; returns to white flat line after
     win.voice._set_mic_state("idle")
     win._on_tts_started()
     assert win._tts_active is True
     assert win.status_label.text() == ""
     assert win.wave_widget.isVisible()
+    assert win.wave_widget._animated is True
+    assert win.wave_widget._color == QColor(ACCENT)
+    assert win.wave_widget.timer.isActive()
 
     win._on_tts_finished()
     assert win._tts_active is False
-    assert not win.wave_widget.isVisible()
-    assert win.status_label.text() == "Idle"
+    assert win.wave_widget.isVisible()
+    assert win.wave_widget._animated is False
+    assert win.wave_widget._color == QColor("#FFFFFF")
+    assert not win.wave_widget.timer.isActive()
+    assert win.status_label.text() == ""
 
-    # Ctrl+Space toggle must NOT cancel active agent/TTS or change mic state
+    # Painting both flat line and animated waveform succeeds cleanly
+    assert not win.wave_widget.grab().isNull()
+    win.voice._set_mic_state("listening")
+    win._on_mic_state_changed("listening")
+    assert not win.wave_widget.grab().isNull()
+    win.voice._set_mic_state("idle")
+    win._on_mic_state_changed("idle")
+
+    # Ctrl+Space toggle must NOT cancel active agent/TTS or change mic state; hides wave when expanded
     fake_tts.stop.reset_mock()
     win.agent.is_cancelled = False
     win.toggle()
     assert win.expanded is True
+    assert not win.wave_widget.isVisible()
     assert win.agent.is_cancelled is False
     fake_tts.stop.assert_not_called()
     assert win._is_mic_enabled() is True
@@ -288,12 +320,16 @@ def test_notch_ui_mic_states_stop_phrases_and_ctrl_space_behavior(qapp, monkeypa
 
     # Local stop phrase halts active turn & TTS without sending to LLM
     win.toggle_mic()
+    win.collapse()
     win.send = MagicMock()
     win._on_transcription_ready("Stop.")
     win.send.assert_not_called()
     assert win.agent.is_cancelled is True
     fake_tts.stop.assert_called()
-    assert win.status_label.text() == "Idle"
+    assert win.status_label.text() == ""
+    assert win.wave_widget.isVisible()
+    assert win.wave_widget._animated is False
+    assert win.wave_widget._color == QColor("#FFFFFF")
 
     # Non-stop phrase sends normally
     win._on_transcription_ready("what time is it")

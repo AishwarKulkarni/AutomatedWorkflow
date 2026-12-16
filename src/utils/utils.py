@@ -1,8 +1,11 @@
+import logging
 import sys
 import threading
 
 import keyboard
 from PyQt6.QtCore import QThread, pyqtSignal
+
+logger = logging.getLogger(__name__)
 
 
 def _steal_windows_focus(hwnd):
@@ -33,6 +36,7 @@ class HotkeyThread(QThread):
 
     def stop(self):
         """Unhook global hotkeys and wake the background thread for clean shutdown."""
+        logger.debug("Stopping HotkeyThread")
         self.key_pressed = False
         try:
             keyboard.unhook_all()
@@ -43,6 +47,7 @@ class HotkeyThread(QThread):
     def run(self):
         self._stop_event.clear()
         self.key_pressed = False
+        logger.info("HotkeyThread listening (Ctrl+Space: toggle UI, `: toggle mic)")
 
         keyboard.add_hotkey("ctrl+space", self.toggle.emit)
 

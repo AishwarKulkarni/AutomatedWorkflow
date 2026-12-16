@@ -1,26 +1,19 @@
-"""Central configuration, path resolution, and shared schemas for Notch."""
+"""Central configuration, path resolution, and shared helpers for Notch."""
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
-from typing import Any
 
 # Project root resolved from src/config.py -> repo root (CWD-independent)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 CONVERSATIONS_DIR = str(PROJECT_ROOT / "conversations")
 DEFAULT_MEMORY_PATH = str(PROJECT_ROOT / "conversations" / "Memory.md")
-INSTRUCTIONS_DIR = str(PROJECT_ROOT / "instructions")
-MANIFEST_PATH = str(PROJECT_ROOT / ".agents" / "context" / "ahk_manifest.md")
-AHK_RUNNER_PATH = str(PROJECT_ROOT / "src" / "automation" / "autohotkey" / "agent_runner.ahk")
 
 # Shared speaker & messaging constants
 SPEAKER_USER = "YOU"
 SPEAKER_ASSISTANT = "NOTCH"
-MISSING_API_KEY_ERROR = "No GROQ_API_KEY set in .env"
-MISSING_MODEL_ERROR = "No GROQ_MODEL set in .env"
 DEFAULT_COMPLETION_TEXT = "Done, Boss."
 
 # Shared region aliases & parsing
@@ -35,21 +28,6 @@ _DIRECTIONAL_REGION_RE = re.compile(
 _RECT_REGION_RE = re.compile(
     r"^\s*\[?\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]?\s*$"
 )
-
-
-def action_result(
-    success: bool,
-    output: str = "",
-    error: str = "",
-    duration_ms: int = 0,
-) -> dict[str, Any]:
-    """Canonical result payload returned by ActionController and AHKBridge."""
-    return {
-        "success": bool(success),
-        "output": output,
-        "error": error,
-        "duration_ms": int(duration_ms),
-    }
 
 
 def normalize_region(region: str | None) -> str | None:

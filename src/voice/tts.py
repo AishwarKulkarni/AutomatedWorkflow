@@ -21,6 +21,7 @@ from .audio_utils import (
 )
 
 logger = logging.getLogger(__name__)
+timing = logging.getLogger("notch.timing")
 
 DEFAULT_TTS_VOICE = "en-US-ChristopherNeural"
 DEFAULT_TTS_PITCH = "+0Hz"
@@ -229,6 +230,7 @@ class TTSManager(QObject):
         worker.failed.connect(
             lambda err, rid=req_id, w=worker: self._on_worker_failed(err, rid, w)
         )
+        timing.info("Speech synthesis requested")
         worker.start()
 
     def stop(self):
@@ -325,6 +327,7 @@ class TTSManager(QObject):
             with self._lock:
                 self._stream = stream
             stream.start()
+            timing.info("Speech playback started")
             self.playback_started.emit()
         except Exception as exc:
             logger.warning("TTS audio output error: %s", exc)

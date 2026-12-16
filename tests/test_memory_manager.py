@@ -24,13 +24,9 @@ def test_populated_memory_is_injected_into_agent_system_prompt(qapp, tmp_path, m
         encoding="utf-8",
     )
 
-    controller = MagicMock()
-    controller.get_system_prompt_additions.return_value = "Target apps: App_Brave"
-    agent = AgentManager(controller, memory_path=str(mem_file))
+    agent = AgentManager(desktop=MagicMock(), memory_path=str(mem_file))
     agent.client = MagicMock()
     agent.client.is_configured.return_value = True
-
-    monkeypatch.setattr("agent.agent.get_workflow_catalog_prompt", lambda: "## Available Workflows")
 
     captured = []
     agent.client.stream_chat.side_effect = lambda msgs, tools, is_cancelled: (
@@ -96,8 +92,7 @@ def test_agent_background_memory_update_and_wait(qapp, tmp_path):
     mem_file = tmp_path / "Memory.md"
     ensure_memory_file(mem_file)
 
-    controller = MagicMock()
-    agent = AgentManager(controller, memory_path=str(mem_file))
+    agent = AgentManager(desktop=MagicMock(), memory_path=str(mem_file))
     agent.client = MagicMock()
     agent.client.is_configured.return_value = True
     agent.client.complete_chat.return_value = (

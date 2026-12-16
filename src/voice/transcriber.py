@@ -23,6 +23,7 @@ from .audio_utils import (
 )
 
 logger = logging.getLogger(__name__)
+timing = logging.getLogger("notch.timing")
 
 DEFAULT_SILENCE_TIMEOUT_S = 1.2
 DEFAULT_INACTIVITY_TIMEOUT_S = 120.0
@@ -402,7 +403,8 @@ class VoiceTranscriber(QObject):
 
         # Trim excess trailing silence while keeping ~250ms tail padding.
         keep_tail = int(self.sample_rate * 0.25)
-        trim_samples = max(0, self._silence_samples - keep_tail)
+        silence_samples = self._silence_samples
+        trim_samples = max(0, silence_samples - keep_tail)
         self._silence_samples = 0
 
         if self.mic_enabled:
@@ -420,6 +422,7 @@ class VoiceTranscriber(QObject):
         if float(np.max(np.abs(audio_np))) < self.min_speech_rms:
             return
 
+        timing.info("Utterance finalized after %.0f ms of silence", silence_samples * 1000 / self.sample_rate)
         threading.Thread(target=self._transcribe_audio, args=(audio_np,), daemon=True).start()
 
     def _check_inactivity_timeout(self) -> bool:
@@ -435,6 +438,7 @@ class VoiceTranscriber(QObject):
         return False
 
     def _transcribe_audio(self, audio_np: np.ndarray) -> None:
+        started = time.perf_counter()
         try:
             if self.model is None and not self._model_failed:
                 self._model_ready.wait(timeout=15.0)
@@ -464,3 +468,5 @@ class VoiceTranscriber(QObject):
         except Exception as exc:
             logger.warning("Transcription error: %s", exc)
             self.status_changed.emit("Error transcribing")
+        finally:
+            timing.info("Transcription took %.0f ms", (time.perf_counter() - started) * 1000)

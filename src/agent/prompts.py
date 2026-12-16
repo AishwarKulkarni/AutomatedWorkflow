@@ -1,3 +1,12 @@
+"""System prompt composition for Notch."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from capabilities.registry import CapabilityRegistry
+
 NOTCH_PERSONA_PROMPT = (
     "You are Notch, a clever, friendly desktop companion and Jarvis-like automation assistant.\n\n"
     "Personality & Tone:\n"
@@ -18,3 +27,18 @@ JARVIS_AUTOMATION_PROMPT = (
 )
 
 BASE_SYSTEM_PROMPT = f"{NOTCH_PERSONA_PROMPT}\n\n{JARVIS_AUTOMATION_PROMPT}"
+
+
+def build_system_prompt(
+    registry: CapabilityRegistry | None = None,
+    memory_prompt: str = "",
+) -> str:
+    """Assemble the system prompt with optional capability hints and Session Memory."""
+    parts = [BASE_SYSTEM_PROMPT]
+    if registry is not None:
+        hints = registry.build_prompt_hints()
+        if hints:
+            parts.append(f"ACTIVE CAPABILITY NOTES:\n{hints}")
+    if memory_prompt and memory_prompt.strip():
+        parts.append(memory_prompt.strip())
+    return "\n\n".join(parts)

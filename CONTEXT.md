@@ -55,7 +55,7 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 ## Directory Structure and Key Files
 
 ### Root
-- `.env`: API keys (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`), initial models (`GROQ_MODEL`, `OPENROUTER_MODEL`, `GEMINI_MODEL`), optional `GEMINI_REASONING_EFFORT`, `NOTCH_LOG_LEVEL`, `NOTCH_TIMING`.
+- `.env`: API keys (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`), initial models (`GROQ_MODEL`, `OPENROUTER_MODEL`, `GEMINI_MODEL`), optional `GEMINI_REASONING_EFFORT`, `NOTCH_DISABLED_CAPABILITIES`, `NOTCH_LOG_LEVEL`, `NOTCH_TIMING`.
 - `requirements.txt`: `PyQt6`, `requests`, `python-dotenv`, `keyboard`, `pytest`, `faster-whisper`, `sounddevice`, `numpy`, `scipy`, `edge-tts`, `Pillow`, `pywebrtc-audio`, `uiautomation`.
 - `GLOSSARY.md`: Core domain vocabulary (`Turn`, `Guarded Action`, `Session Memory`).
 - `docs/adr/`: Architecture Decision Records (`0001-open-react-jarvis-over-gated-planner.md`, `0002-pure-python-desktop-and-real-browser-automation.md`).
@@ -64,11 +64,24 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 ### `src/`
 - `config.py`: Central paths (`PROJECT_ROOT`, `CONVERSATIONS_DIR`, `DEFAULT_MEMORY_PATH`) and region crop helpers (`normalize_region`, `parse_region_crop`).
 - `main.py`: Loads `.env`, configures logging, starts `QApplication` and `Notch`.
-- `ui/ui.py` (`Notch`, `WaveWidget`): Floating dynamic-island UI. Collapsed view shows a single-word status (`Thinking`, `Opening`, `Clicking`, `Looking`, `Waiting`, `Done`) or audio `WaveWidget`. Expanded view shows chat bubbles, detailed status inside the input textfield placeholder, inline Approve/Cancel bar for `Guarded Action` pauses, and Provider/Model settings.
+- `ui/` (**Atomic Design Hierarchy**):
+  - `tokens.py`: Design tokens (`BG`, `BORDER`, `TEXT`, `MUTED`, `ACCENT`, `ERROR_COLOR`, `FONT`, dimensions), QSS style builders, and UI text utilities (`strip_emojis`, `is_stop_phrase`).
+  - `atoms/`: Smallest indivisible widgets (`WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`).
+  - `molecules/`: Functional widget groups (`NotchHeader`, `ApprovalBar`, `ChatInputBar`, `ChatTranscript` + `render_transcript_html`).
+  - `organisms/`: Complete feature panels (`ChatPanel`, `SettingsPanel`).
+  - `templates/`: Floating Dynamic Island window shell (`NotchShell` — frameless geometry, animations, focus, `QStackedWidget` navigation).
+  - `ui.py` (`Notch`): Coordinator subclassing `NotchShell` and wiring UI signals to `AgentManager`, `VoiceTranscriber`, `TTSManager`, `HotkeyThread`, and `QSettings`.
+- `capabilities/` (**Plug-and-Play Capabilities**):
+  - `base.py` (`Capability`, `CapabilityTool`, `CapabilityContext`, `ToolResult`): Core capability and tool abstractions.
+  - `registry.py` (`CapabilityRegistry`, `get_default_registry`, `reset_default_registry`): Auto-discovers capability modules in `src/capabilities/`, exports OpenAI schemas, formats tool status, checks `Guarded Action` metadata, and dispatches execution. Supports disabling via `enabled=False` or `NOTCH_DISABLED_CAPABILITIES`.
+  - Built-in capability modules: `app_launcher.py` (`open_app`), `web_browser.py` (`open_url`), `window_management.py` (`list_windows`, `focus_window`), `ui_interaction.py` (`list_ui_elements`, `click`, `type_text`, `press_keys`), `screen_vision.py` (`capture_screen`), `clipboard.py` (`clipboard`), `filesystem.py` (`read_file`, `write_file`), `shell.py` (`run_command`).
+  - `README.md`: Guide for adding, removing, or disabling capabilities.
 - `agent/`:
-  - `agent.py` (`AgentManager`): `QThread` running the ReAct tool loop, sliding-window compaction, `Guarded Action` pause/resume, ephemeral multimodal screenshot attachment, and transcript saving.
-  - `tools.py` (`AGENT_TOOLS`, `GUARDED_TOOLS`, `format_tool_status`, `describe_guarded_action`): 13 tool schemas and expanded/collapsed status mappings.
-  - `prompts.py` (`NOTCH_PERSONA_PROMPT`, `JARVIS_AUTOMATION_PROMPT`, `BASE_SYSTEM_PROMPT`): Spoken plain-text Jarvis persona and desktop/browser automation rules.
+  - `agent.py` (`AgentManager`): `QThread` running the ReAct tool loop, `Guarded Action` pause/resume, and ephemeral multimodal screenshot attachment via `CapabilityRegistry`.
+  - `context.py` (`build_context_messages`, `compact_tool_message`): Sliding-window turn retention and prior-turn tool/image compaction.
+  - `transcript.py` (`save_transcript`): Markdown conversation persistence.
+  - `tools.py`: Compatibility facade backed by `get_default_registry()`.
+  - `prompts.py` (`NOTCH_PERSONA_PROMPT`, `JARVIS_AUTOMATION_PROMPT`, `BASE_SYSTEM_PROMPT`, `build_system_prompt`): Spoken plain-text Jarvis persona, desktop/browser automation rules, and active capability/memory composition.
   - `llm_client.py` (`LLMClient`): Streaming and synchronous OpenAI-compatible API client with 429 retry and error boundaries.
   - `providers.py`: Provider configs for Groq, OpenRouter, and Gemini API.
   - `memory_manager.py`: Persistent `Session Memory` (`Memory.md`) loader and distiller.

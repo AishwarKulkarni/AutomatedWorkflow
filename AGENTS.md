@@ -15,7 +15,30 @@ For an architectural breakdown and technology stack reference, see [CONTEXT.md](
 
 ---
 
-## 2. Coding Guidelines (`src/`)
+## 2. Architecture & Separation of Concerns (Strictly Enforced)
+
+### Atomic Design UI (`src/ui/`)
+All UI code must strictly follow the Atomic Design hierarchy. Never collapse widgets, design tokens, and orchestration back into a monolithic `ui.py`:
+- **`tokens.py`:** Colors, typography, dimensions, QSS builders, and pure UI text helpers (`strip_emojis`, `is_stop_phrase`). No Qt widgets.
+- **`atoms/`:** Smallest indivisible widgets (`WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`). Must import only from `PyQt6` and `ui.tokens`.
+- **`molecules/`:** Functional groups of atoms (`NotchHeader`, `ApprovalBar`, `ChatInputBar`, `ChatTranscript`). Communicate outward via `pyqtSignal`s and pure methods.
+- **`organisms/`:** Full feature panels (`ChatPanel`, `SettingsPanel`) composed from molecules and atoms. Must not directly instantiate or couple to `AgentManager`, `VoiceTranscriber`, `TTSManager`, or `HotkeyThread` (receive callbacks/signals instead).
+- **`templates/`:** Window shell & layout/animation container (`NotchShell`) handling frameless geometry, animations, focus, and stacked page navigation.
+- **`ui.py` (`Notch`):** Thin coordinator wiring `NotchShell` to `AgentManager`, `VoiceTranscriber`, `TTSManager`, `HotkeyThread`, and `QSettings`.
+
+### Plug-and-Play Capabilities (`src/capabilities/`)
+All LLM-callable tools and Notch capabilities must live in `src/capabilities/` so features can be added, removed, or disabled without touching the agent loop:
+- **One Capability Per Module:** Define each capability as a standalone module in `src/capabilities/` exporting `CAPABILITY = Capability(...)` (or `CAPABILITIES`) using `CapabilityTool`, `CapabilityContext`, and `ToolResult` from [base.py](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/src/capabilities/base.py).
+- **No Hardcoded Tool Dispatch:** Never add tool schemas, status `if/elif` mappings, guarded-action descriptions, or `_dispatch_tool` branches to [agent.py](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/src/agent/agent.py) or [tools.py](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/src/agent/tools.py). `CapabilityRegistry.discover()` must remain the single source of truth.
+- **Guarded Capabilities:** Any capability with destructive, filesystem-mutating, or shell-executing impact must set `guarded=True` and provide a `guarded_description_formatter` on its `CapabilityTool`.
+- **Keep Capabilities Focused:** Put low-level OS/Win32/UIA drivers in `src/automation/` and wrap them into agent-facing tools inside `src/capabilities/`.
+
+### Agent Layer Boundaries (`src/agent/`)
+- Keep ReAct loop orchestration in `agent.py`, sliding-window compaction in `context.py`, Markdown transcript persistence in `transcript.py`, prompt composition in `prompts.py`, and HTTP streaming in `llm_client.py`.
+
+---
+
+## 3. Coding Guidelines (`src/`)
 
 - **Python Version:** 3.10+ (tested on Python 3.13 on Windows).
 - **Threading Model:** Use PyQt6 `QThread` and `pyqtSignal` for any blocking or long-running work (LLM streaming, hotkeys, audio playback, STT inference) so the UI thread stays responsive at 60 FPS.
@@ -24,7 +47,7 @@ For an architectural breakdown and technology stack reference, see [CONTEXT.md](
 
 ---
 
-## 3. Documentation Maintenance Rule
+## 4. Documentation Maintenance Rule
 
 Whenever you change features, dependencies, tools, or architectural boundaries:
 - **Always update [CONTEXT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTEXT.md)** (and [GLOSSARY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/GLOSSARY.md) if domain terms change).

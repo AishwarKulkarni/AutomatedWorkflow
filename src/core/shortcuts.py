@@ -13,7 +13,27 @@ SCROLL_STEP_DEFAULT = 480
 SCROLL_STEP_SMALL = 240
 SCROLL_FOLLOWUP_WINDOW_S = 15.0
 
-_OPEN_RE = re.compile(r"^(?:open|launch)\s+(.+)$", re.IGNORECASE)
+_OPEN_RE = re.compile(r"^(?:(?:can|could) you )?(?:open|launch)\s+(.+)$", re.IGNORECASE)
+_OPEN_INTENT_RE = re.compile(r"\b(open|launch|start)\b", re.IGNORECASE)
+_OPEN_REQUEST_PREFIX = re.compile(
+    r"^(?:(?:hey|hi)\s+)?(?:notch[,]?[\s]+)?"
+    r"(?:(?:(?:can|could|would)\s+you(?:\s+please)?)|"
+    r"(?:i\s+(?:want|need)\s+you\s+to)|please|kindly)?\s*$"
+)
+# These names mirror the fixed Windows app and folder catalogs. Only this set can be
+# extracted from a natural sentence; the driver still verifies the target before launch.
+_OPEN_NAMES = frozenset({
+    "browser", "brave", "brave browser", "chrome", "google chrome", "edge", "microsoft edge",
+    "firefox", "file explorer", "file manager", "file managegr", "explorer", "files",
+    "notepad", "calculator", "calc", "paint", "mspaint", "snipping tool", "task manager",
+    "cmd", "terminal", "control panel", "vs code", "visual studio code", "code",
+    "word", "excel", "powerpoint", "outlook", "slack", "settings", "windows settings",
+    "display settings", "sound settings", "bluetooth", "wifi", "wi-fi", "network settings",
+    "downloads", "download", "documents", "docs", "desktop", "pictures", "photos",
+    "videos", "music",
+})
+_OPEN_CANONICAL = {"brave browser": "brave", "file managegr": "file manager"}
+_BROWSER_APPS = frozenset({"brave", "chrome", "google chrome", "edge", "microsoft edge", "firefox"})
 _LABEL_RE = re.compile(r"^(?:label|show\s+label)\s+(.+)$", re.IGNORECASE)
 _POINT_RE = re.compile(r"^(?:point\s+(?:to|at)|highlight|where\s+is)\s+(.+)$", re.IGNORECASE)
 _CLICK_NUM_RE = re.compile(r"^(?:click|press|tap|select)\s+(?:number\s+)?(\d{1,2})$", re.IGNORECASE)
@@ -24,6 +44,25 @@ def normalize_phrase(text: str) -> str:
     cleaned = (text or "").strip().lower()
     cleaned = re.sub(r"[.!?,]+$", "", cleaned)
     return " ".join(cleaned.split())
+
+
+def natural_open_target(phrase: str) -> str | None:
+    """Find one known launch target in a direct request, without guessing apps."""
+    match = _OPEN_INTENT_RE.search(phrase)
+    if match is None or not _OPEN_REQUEST_PREFIX.fullmatch(phrase[:match.start()]):
+        return None
+    remainder = phrase[match.end():].strip()
+    if re.search(r"\b(?:and|then|or|but)\b", remainder):
+        return None  # Combined or ambiguous requests belong to the agent.
+    found = []
+    for name in sorted(_OPEN_NAMES, key=len, reverse=True):
+        hit = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", remainder)
+        if hit and not any(start <= hit.start() and hit.end() <= end for start, end, _ in found):
+            found.append((hit.start(), hit.end(), _OPEN_CANONICAL.get(name, name)))
+    targets = {target for _, _, target in found}
+    if "browser" in targets and any(target in _BROWSER_APPS for target in targets):
+        targets.remove("browser")
+    return next(iter(targets)) if len(targets) == 1 else None
 
 
 _CHORD_GROUPS = {
@@ -154,9 +193,13 @@ class LocalCommands:
             return [ActionStep(action="wait", effect="none", wait_ms=0)]
 
         # Open allowlisted app/folder
+        natural_target = natural_open_target(norm)
+        if natural_target:
+            return [ActionStep(action="open", effect="navigate", target=natural_target)]
         m_open = _OPEN_RE.match(norm)
-        if m_open:
+        if m_open and not re.search(r"\b(?:and|then|or|but)\b", m_open[1]):
             target = re.sub(r"^(?:up )?(?:the |my )?", "", m_open[1]).removesuffix(" app").removesuffix(" folder")
+            target = {"brave browser": "brave", "file managegr": "file manager"}.get(target, target)
             return [ActionStep(action="open", effect="navigate", target=target)]
 
         # Label overlay mark (preserve original casing)

@@ -7,6 +7,8 @@ import queue
 import time
 from typing import Callable
 
+from core.diagnostics import event
+
 BLOCK_MS = 20
 DEFAULT_SAMPLE_RATE = 16_000
 STALL_WATCHDOG_S = 5.0
@@ -36,6 +38,7 @@ class MicCapture:
         self._watchdog: threading.Thread | None = None
         self._frames = queue.Queue(maxsize=250)
         self._overflow = False
+        self._failure_reason = ""
         self._processor = None
 
     @property
@@ -58,6 +61,7 @@ class MicCapture:
                 self._frames.put_nowait(bytes(indata))
             except queue.Full:
                 self._overflow = True
+                self._failure_reason = "queue_overflow"
 
         try:
             self._stream = sd.RawInputStream(
@@ -69,6 +73,7 @@ class MicCapture:
             )
             self._running = True
             self._overflow = False
+            self._failure_reason = ""
             self._frames = queue.Queue(maxsize=250)
             self._last_frame_at = time.monotonic()
             self._processor = threading.Thread(target=self._process_frames, args=(self._frames,), daemon=True)
@@ -92,12 +97,14 @@ class MicCapture:
                     self._on_frame(pcm)
                 except Exception:
                     self._overflow = True
+                    self._failure_reason = "frame_processor_error"
                     return
 
     def _watch_stall(self, frames) -> None:
         while self._running and frames is self._frames:
             time.sleep(0.5)
             if self._running and frames is self._frames and (self._overflow or (time.monotonic() - self._last_frame_at) > STALL_WATCHDOG_S):
+                event("voice", "capture_stalled", reason=self._failure_reason or "no_frames")
                 self.stop()
                 if self._on_stall is not None:
                     self._on_stall()

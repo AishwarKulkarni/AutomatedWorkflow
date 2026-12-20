@@ -87,6 +87,9 @@ def test_agent_local_commands_run_end_to_end_with_zero_ai_calls(qapp, tmp_path):
         agent.submit_request("open downloads")
         assert ("open", "downloads") in driver.events
 
+        agent.submit_request("can you open file manager?")
+        assert ("open", "file manager") in driver.events
+
         agent.submit_request("show numbers")
         assert len(notch.overlay._numbers) == 1
 
@@ -217,6 +220,50 @@ def test_agent_voice_no_silent_cloud_fallback_and_fast_early_command(qapp, tmp_p
         notch.close()
 
 
+def test_slow_local_transcription_does_not_block_microphone_frames(qapp, tmp_path):
+    import threading
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+    driver = FakeDriver()
+    notch = Notch(config_store=ConfigStore(tmp_path), secret_vault=SecretVault(InMemorySecretBackend()))
+    class SlowWhisper:
+        language = "auto"
+        def transcribe(self, _pcm):
+            entered.set()
+            assert release.wait(2)
+            return "scroll down"
+
+    agent = NotchAgent(
+        notch, driver, whisper_server=_FakeWhisperServer(tmp_path),
+        whisper_client_factory=lambda _url: SlowWhisper(),
+        mic_factory=lambda on_frame: _FakeMic(on_frame),
+        provider_factory=lambda *_: pytest.fail("Local voice command reached AI"),
+        async_turns=True,
+    )
+    try:
+        assert agent.start_voice()
+        for _ in range(6):
+            agent._on_pcm_frame(_pcm(2000))
+        for _ in range(6):
+            agent._on_pcm_frame(_pcm(0))
+        assert entered.wait(1)
+        start = time.monotonic()
+        for _ in range(20):
+            agent._on_pcm_frame(_pcm(0))
+        assert time.monotonic() - start < 0.5
+        release.set()
+        deadline = time.monotonic() + 2
+        while ("scroll", 480) not in driver.events and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ("scroll", 480) in driver.events
+    finally:
+        release.set()
+        agent.shutdown()
+        notch.close()
+
+
 def test_pointer_settle_rechecks_window_before_click():
     from dataclasses import replace
 
@@ -271,6 +318,51 @@ def test_http_desktop_round_trip(qapp, tmp_path, protocol):
             history = requests[1]["messages"]
             assert next(m for m in history if m["role"] == "assistant")["tool_calls"][0]["id"] == "turn1"
             assert next(m for m in history if m["role"] == "tool")["tool_call_id"] == "turn1"
+    finally:
+        agent.shutdown()
+        notch.close()
+
+
+@pytest.mark.parametrize("provider_kind", ["ollama", "openrouter"])
+@pytest.mark.parametrize("effect", ["navigate", ""])
+def test_gateway_open_automation_contract(qapp, tmp_path, provider_kind, effect):
+    """Both gateway paths must run a valid Action and block an incomplete one."""
+    import io
+    import json
+    from providers.custom import CustomGatewayProvider
+    from providers.openrouter import OpenRouterProvider
+
+    requests = []
+    def transport(request, timeout):
+        body = json.loads(request.data)
+        requests.append(body)
+        if len(requests) == 1:
+            arguments = json.dumps({"actions": [{"action": "open", "target": "file explorer", "effect": effect}]})
+            message = {"tool_calls": [{"id": "open-1", "function": {"name": "desktop", "arguments": arguments}}]}
+            finish = "tool_calls"
+        else:
+            message = {"content": "File explorer opened."}
+            finish = "stop"
+        return io.BytesIO(json.dumps({"choices": [{"finish_reason": finish, "message": message}]}).encode())
+
+    provider = (OpenRouterProvider("test-key", model="openrouter/free", opener=transport)
+                if provider_kind == "openrouter" else
+                CustomGatewayProvider("http://127.0.0.1:11434/v1", "qwen3-vl:2b-instruct", opener=transport))
+    driver = FakeDriver()
+    notch = Notch(config_store=ConfigStore(tmp_path))
+    agent = NotchAgent(notch, driver, provider_factory=lambda *_: provider, async_turns=False)
+    try:
+        agent.submit_request("please bring up Windows File Explorer for me")
+        step_schema = requests[0]["tools"][0]["function"]["parameters"]["properties"]["actions"]["items"]
+        assert "effect" in step_schema["required"]
+        assert "effect" in requests[0]["messages"][0]["content"]
+        assert (("open", "file explorer") in driver.events) is bool(effect)
+        if effect:
+            assert len(requests) == 2
+            assert "File explorer opened." in notch.chat.toPlainText()
+        else:
+            assert len(requests) == 1
+            assert "missing or invalid effect" in notch.chat.toPlainText()
     finally:
         agent.shutdown()
         notch.close()

@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.commands import ActionStep
+from core.diagnostics import event
 from core.conversation import bounded_history, conversation_only
 from core.executor import ActionExecutor, encode_frame_jpeg_b64
 from core.router import RequestRouter, RouteResult
@@ -122,6 +124,8 @@ class NotchAgent(QObject):
         self._voice_gate = VoiceApprovalGate()
         self._mic: MicCapture | None = None
         self._early: EarlyTranscriber | None = None
+        self._early_pending: threading.Event | None = None
+        self._voice_inference_lock = threading.Lock()
         self._whisper_client: WhisperClient | FasterWhisperClient | None = None
         self._voice_active = False
         self._voice_starting = False
@@ -236,6 +240,7 @@ class NotchAgent(QObject):
             return epoch != self._epoch
 
     def cancel_active_task(self) -> None:
+        event("task", "cancel_requested")
         if hasattr(self, "preparation"):
             self.preparation.cancel()
         self._next_epoch()
@@ -256,6 +261,7 @@ class NotchAgent(QObject):
         cleaned = (text or "").strip()
         if not cleaned:
             return
+        event("task", "request_submitted", source=source, characters=len(cleaned), has_audio=bool(audio))
         history = self.notch.config_store.load_chats()
         if source == "typed" and history and history[-1] == {"role": "user", "content": cleaned}:
             history = history[:-1]
@@ -279,8 +285,10 @@ class NotchAgent(QObject):
 
     def run_workflow(self, name: str, values: dict[str, str] | None = None, *, source: str = "ui") -> None:
         """Execute a saved Workflow template with mandatory approval on sensitive steps."""
+        event("workflow", "run_requested", source=source)
         wf = self.notch.workflow_store.load_all().get(name)
         if wf is None:
+            event("workflow", "missing")
             self._ui_reply.emit(f"Could not find workflow '{name}'.")
             return
         try:
@@ -310,6 +318,7 @@ class NotchAgent(QObject):
         steps: list[str],
         source: str,
     ) -> None:
+        event("workflow", "run_started", steps=len(steps), source=source)
         self._ui_task_active.emit(True)
         self._ui_state.emit("think")
         index = 1
@@ -317,6 +326,7 @@ class NotchAgent(QObject):
         try:
             validate_workflow(steps)
             for index, raw_step in enumerate(steps, 1):
+                event("workflow", "step_started", index=index)
                 def stopped():
                     return self._is_cancelled(epoch) or (
                         bound_window is not None and not same_window(self.driver.foreground_window(), bound_window))
@@ -353,13 +363,16 @@ class NotchAgent(QObject):
             if stopped():
                 raise ValueError("Task stopped or focused window changed.")
             self._ui_state.emit("done")
+            event("workflow", "run_completed", steps=len(steps))
             self._ui_reply.emit(f"Finished workflow '{name}'.")
         except ValueError as exc:
+            event("workflow", "run_blocked", index=index)
             if isinstance(exc, WorkflowValidationError):
                 index = exc.index
             self._ui_state.emit("error")
             self._ui_reply.emit(f"Workflow '{name}' stopped at step {index} of {len(steps)}. {exc}")
         except Exception:
+            event("workflow", "run_exception", index=index)
             self._ui_state.emit("error")
             self._ui_reply.emit(f"Workflow '{name}' stopped at step {index} of {len(steps)}. Desktop check failed.")
         finally:
@@ -367,10 +380,12 @@ class NotchAgent(QObject):
                 self._ui_task_active.emit(False)
 
     def _run_turn(self, epoch: int, text: str, source: str, history=None) -> None:
+        event("task", "turn_started", source=source)
         self._ui_task_active.emit(True)
         self._ui_state.emit("think")
         try:
             result = self.router.route(text, driver=self.driver, source=source, is_cancelled=lambda: self._is_cancelled(epoch))
+            event("task", "routed", route=result.route, failed=result.failed, uses_ai=result.used_ai)
             if self._is_cancelled(epoch):
                 return
             if result.failed:
@@ -431,14 +446,17 @@ class NotchAgent(QObject):
             # 3. Active AI provider tool loop (up to MAX_TOOL_ROUNDS = 20)
             self._run_ai_loop(epoch, result.ai_prompt, history or [])
         except ProviderError as exc:
+            event("task", "provider_error")
             if not self._is_cancelled(epoch):
                 self._ui_state.emit("error")
                 self._ui_reply.emit(str(exc))
         except Exception as exc:
+            event("task", "turn_exception")
             if not self._is_cancelled(epoch):
                 self._ui_state.emit("error")
                 self._ui_reply.emit(friendly_error("Notch", str(exc)))
         finally:
+            event("task", "turn_finished", cancelled=self._is_cancelled(epoch))
             with self._epoch_lock:
                 self._voice_audio.pop(epoch, None)
             if not self._is_cancelled(epoch):
@@ -447,6 +465,7 @@ class NotchAgent(QObject):
     def _run_ai_loop(self, epoch: int, prompt: str, history) -> None:
         prefs = dict(self.notch.preferences)
         provider = self._provider_factory(prefs, self.vault)
+        event("provider", "session_started", provider=type(provider).__name__)
         with self._epoch_lock:
             if epoch != self._epoch:
                 return
@@ -471,6 +490,7 @@ class NotchAgent(QObject):
                 provider.frame_source = frame_source
             self._run_provider_rounds(epoch, prompt, provider, history)
         finally:
+            event("provider", "session_finished", provider=type(provider).__name__)
             if isinstance(provider, (CodexProvider, LiveVoiceProvider)):
                 provider.cancel()
             with self._epoch_lock:
@@ -482,6 +502,7 @@ class NotchAgent(QObject):
 
         seen_call_ids = set()
         for _round in range(MAX_TOOL_ROUNDS):
+            event("provider", "round_started", number=_round + 1, tools=provider.tools_enabled)
             if self._is_cancelled(epoch):
                 return
             self._ui_state.emit("scan")
@@ -499,7 +520,17 @@ class NotchAgent(QObject):
             self._ui_state.emit("think")
             if isinstance(provider, LiveVoiceProvider) and provider.tools_enabled:
                 provider.observation = (window, frame, tuple(controls))
-            resp = provider.ask(convo, screenshot_b64=shot_b64, controls_text=controls_text)
+            request_started = time.monotonic()
+            event("provider", "request_started", round=_round + 1)
+            try:
+                resp = provider.ask(convo, screenshot_b64=shot_b64, controls_text=controls_text)
+            except Exception:
+                event("provider", "request_failed", round=_round + 1,
+                      elapsed_ms=round((time.monotonic() - request_started) * 1000))
+                raise
+            event("provider", "round_received", has_action=resp.tool_call is not None,
+                  has_reply=bool(resp.text.strip()),
+                  elapsed_ms=round((time.monotonic() - request_started) * 1000))
             if self._is_cancelled(epoch):
                 return
 
@@ -537,6 +568,7 @@ class NotchAgent(QObject):
                 observation=provider.observation if isinstance(provider, LiveVoiceProvider) else (window, frame, tuple(controls)),
                 is_cancelled=lambda: self._is_cancelled(epoch),
             )
+            event("provider", "action_result", ok=ex.ok, executed=ex.steps_executed)
             if not ex.ok:
                 self._ui_state.emit("error" if not ex.cancelled else "idle")
                 if ex.message:
@@ -605,6 +637,7 @@ class NotchAgent(QObject):
 
     # ---- Approval Bridge -----------------------------------------------
     def _request_approval_blocking(self, request: ApprovalRequest) -> tuple[bool, str]:
+        event("approval", "opened", risk=request.risk, voice_allowed=request.voice_allowed)
         pending = _PendingApproval(request)
         with self._pending_lock:
             self._pending_approval = pending
@@ -616,6 +649,7 @@ class NotchAgent(QObject):
             if self._pending_approval is pending:
                 self._pending_approval = None
         self._ui_state.emit("think")
+        event("approval", "closed", approved=pending.approved, source=pending.source)
         return (pending.approved, pending.source)
 
     def _show_approval_overlay(self, request: ApprovalRequest) -> None:
@@ -662,6 +696,7 @@ class NotchAgent(QObject):
             self.request_voice_start()
 
     def request_voice_start(self):
+        event("voice", "start_requested")
         if self._voice_active or self._voice_starting:
             return
         if not self._async_turns:
@@ -672,6 +707,7 @@ class NotchAgent(QObject):
             try:
                 self.start_voice(generation=generation)
             except Exception:
+                event("voice", "start_exception")
                 if generation == self._voice_generation:
                     self._ui_voice_state.emit(False)
                     self._ui_reply.emit("Voice could not start. Check voice installation and microphone access.")
@@ -682,10 +718,12 @@ class NotchAgent(QObject):
     def start_voice(self, *, generation=None) -> bool:
         generation = self._voice_generation if generation is None else generation
         if self.preparation.busy:
+            event("voice", "start_blocked", reason="preparation_busy")
             self._ui_reply.emit("Finish or cancel runtime preparation before starting voice control.")
             self._ui_voice_state.emit(False)
             return False
         if not self.notch.preferences.get("voice_enabled", True):
+            event("voice", "start_blocked", reason="disabled")
             self._ui_voice_state.emit(False)
             self._ui_reply.emit("Voice control is turned off in Settings > Voice.")
             return False
@@ -696,9 +734,11 @@ class NotchAgent(QObject):
         elif self.whisper_server.available() and self.whisper_server.start():
             self._whisper_client = self._whisper_client_factory(self.whisper_server.base_url())
         elif self._use_faster_whisper_fallback and faster_whisper_available():
+            event("voice", "local_backend_selected", backend="faster_whisper")
             if not isinstance(self._whisper_client, FasterWhisperClient):
                 self._whisper_client = FasterWhisperClient()
         else:
+            event("voice", "start_blocked", reason="local_model_unavailable")
             self._ui_voice_state.emit(False)
             self._ui_reply.emit(
                 "Local Whisper isn't installed in %LOCALAPPDATA%\\Notch\\vendor yet. "
@@ -710,8 +750,10 @@ class NotchAgent(QObject):
             return False
         self._vad.reset()
         self._early = EarlyTranscriber(self._transcribe_safe, self.router.local_commands)
+        self._early_pending = None
         self._mic = self._mic_factory(self._on_pcm_frame)
         if not self._mic.start():
+            event("voice", "start_blocked", reason="microphone_unavailable")
             self._ui_voice_state.emit(False)
             self._ui_reply.emit(friendly_error("Microphone", "microphone unavailable"))
             return False
@@ -721,10 +763,13 @@ class NotchAgent(QObject):
             self._mic = None
             return False
         self._voice_active = True
+        event("voice", "started")
         self._ui_voice_state.emit(True)
         return True
 
     def stop_voice(self) -> None:
+        if self._voice_active:
+            event("voice", "stopped")
         self._voice_generation += 1
         self._voice_active = False
         mic = self._mic
@@ -734,9 +779,11 @@ class NotchAgent(QObject):
         self._vad.reset()
         if self._early is not None:
             self._early.reset()
+        self._early_pending = None
         self._ui_voice_state.emit(False)
 
     def _on_mic_stall(self) -> None:
+        event("voice", "microphone_stalled")
         self.stop_voice()
         self._ui_reply.emit("Microphone stopped sending audio. Try pressing ` again.")
 
@@ -769,37 +816,63 @@ class NotchAgent(QObject):
             self._voice_gate.observe_frame(pcm)
 
         ev = self._vad.push_frame(pcm)
+        if ev.kind in ("onset", "early_pause", "utterance"):
+            event("voice", "vad_event", kind=ev.kind,
+                  audio_ms=len(ev.audio) // 32)
         if ev.kind == "early_pause" and pending is None and self._early is not None:
-            hit = self._early.try_early_command(ev.audio)
-            if hit is not None and generation == self._voice_generation and self._voice_active:
-                transcript, _steps = hit
-                self.submit_request(transcript, source="voice")
+            early = self._early
+            def run_early(completion=None):
+                try:
+                    with self._voice_inference_lock:
+                        hit = early.try_early_command(ev.audio)
+                    event("voice", "early_transcription_finished", matched=hit is not None)
+                    if hit is not None and generation == self._voice_generation and self._voice_active:
+                        transcript, _steps = hit
+                        self.submit_request(transcript, source="voice")
+                except Exception:
+                    event("voice", "early_transcription_failed")
+                finally:
+                    if completion is not None:
+                        completion.set()
+            if self._async_turns:
+                completion = threading.Event()
+                self._early_pending = completion
+                threading.Thread(target=run_early, args=(completion,), name="NotchVoiceEarly", daemon=True).start()
+            else:
+                run_early()
         elif ev.kind == "utterance":
-            if pending is not None:
-                text = self._transcribe_safe(ev.audio)
+            early, early_pending = self._early, self._early_pending
+            self._early = EarlyTranscriber(self._transcribe_safe, self.router.local_commands)
+            self._early_pending = None
+            def run_utterance():
+                if early_pending is not None:
+                    early_pending.wait()
                 if generation != self._voice_generation or not self._voice_active:
                     return
-                decision = self._voice_gate.evaluate_transcript(
-                    text,
-                    risk=pending.request.risk,
-                    target_label=("ok" if pending.request.voice_allowed else ""),
-                )
-                if decision == "deny":
-                    pending.resolve(False, "voice")
-                    self._ui_approval_close.emit()
-                elif decision == "allow" and pending.request.voice_allowed:
-                    pending.resolve(True, "voice")
-                    self._ui_approval_close.emit()
-                return
-
-            if self._early is not None and self._early.already_fired:
-                self._early.reset()
-                return
-            if self._early is not None:
-                self._early.reset()
-            text = self._transcribe_safe(ev.audio)
-            if text and generation == self._voice_generation and self._voice_active:
-                self.submit_request(text, source="voice", audio=ev.audio)
+                if pending is None and early is not None and early.already_fired:
+                    return
+                with self._voice_inference_lock:
+                    text = self._transcribe_safe(ev.audio)
+                event("voice", "transcription_finished", has_text=bool(text))
+                if generation != self._voice_generation or not self._voice_active:
+                    return
+                if pending is not None:
+                    decision = self._voice_gate.evaluate_transcript(
+                        text, risk=pending.request.risk,
+                        target_label=("ok" if pending.request.voice_allowed else ""),
+                    )
+                    if decision == "deny":
+                        pending.resolve(False, "voice")
+                        self._ui_approval_close.emit()
+                    elif decision == "allow" and pending.request.voice_allowed:
+                        pending.resolve(True, "voice")
+                        self._ui_approval_close.emit()
+                elif text:
+                    self.submit_request(text, source="voice", audio=ev.audio)
+            if self._async_turns:
+                threading.Thread(target=run_utterance, name="NotchVoiceTranscript", daemon=True).start()
+            else:
+                run_utterance()
 
     def fetch_models_for_ui(self, provider_id: str) -> None:
         """Fetch live vision-capable models on a background thread for Settings > More models."""

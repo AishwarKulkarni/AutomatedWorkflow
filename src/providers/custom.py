@@ -6,6 +6,7 @@ import base64
 import ipaddress
 import json
 import urllib.parse
+import urllib.error
 import urllib.request
 from typing import Any, Callable
 
@@ -122,6 +123,8 @@ class CustomGatewayProvider(AIProvider):
                 return raw
         except ProviderError:
             raise
+        except urllib.error.HTTPError as exc:
+            raise ProviderError(friendly_error(self.display_name, exc.code)) from None
         except Exception as exc:
             raise ProviderError(friendly_error(self.display_name, scrub_text(str(exc)))) from exc
 

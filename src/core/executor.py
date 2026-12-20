@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
-from core.commands import ActionStep, ActionValidationError
+from core.commands import ActionStep, ActionValidationError, validation_reason_code
+from core.diagnostics import event
 from core.safety import ApprovalRequest, Guard, GuardDecision
 from drivers.base import same_window, OSDriver, ScreenFrame, UiaControl, WindowInfo
 from core.safety.map import hit_test_control
@@ -109,13 +110,22 @@ class ActionExecutor:
         task_id: int | None = None,
     ) -> ExecutionResult:
         with self._input_lock:
+            event("actions", "batch_start", count=len(raw_steps), observed=observation is not None)
             if is_cancelled():
+                event("actions", "batch_cancelled_before_start")
                 return ExecutionResult(False, "Task stopped.", cancelled=True)
             if task_id is not None and task_id != self._task_id:
                 self._guard.start_task()
                 self._task_id = task_id
-            return self._execute(raw_steps, is_cancelled, target_label, is_numbered_control,
-                                 is_sensitive_workflow, observation)
+            try:
+                result = self._execute(raw_steps, is_cancelled, target_label, is_numbered_control,
+                                       is_sensitive_workflow, observation)
+            except Exception:
+                event("actions", "batch_exception")
+                raise
+            event("actions", "batch_end", ok=result.ok, cancelled=result.cancelled,
+                  executed=result.steps_executed)
+            return result
 
     def _execute(self, raw_steps, is_cancelled, target_label, is_numbered_control,
                  is_sensitive_workflow, observation) -> ExecutionResult:
@@ -129,6 +139,8 @@ class ActionExecutor:
                 asdict(step) if isinstance(step, ActionStep) else step for step in raw_steps
             ])
         except (ActionValidationError, OverflowError, ValueError) as exc:
+            event("actions", "batch_validation_blocked", reason=validation_reason_code(exc),
+                  step=getattr(exc, "step_index", 0))
             return ExecutionResult(ok=False, message=f"Blocked invalid action batch: {exc}")
 
         baseline = observation[0] if observation else self._driver.foreground_window()
@@ -148,6 +160,7 @@ class ActionExecutor:
 
         try:
             for step in steps:
+                event("actions", "step_start", action=step.action, index=executed + 1)
                 if interrupted():
                     return ExecutionResult(ok=False, message="Task stopped or foreground changed.", steps_executed=executed, cancelled=True)
 
@@ -232,6 +245,7 @@ class ActionExecutor:
                 )
 
                 if must_ask:
+                    event("actions", "approval_requested", action=step.action, risk=risk)
                     if self._on_approval is None:
                         return ExecutionResult(ok=False, message="Approval required but no approval window is available.", steps_executed=executed)
                     req = self._guard.make_approval_request(
@@ -242,6 +256,7 @@ class ActionExecutor:
                     )
                     approved, source = self._on_approval(req)
                     decision: GuardDecision = self._guard.consume_approval_decision(req, approved=approved, source=source)
+                    event("actions", "approval_resolved", approved=decision.ok, source=source)
                     if not decision.ok:
                         return ExecutionResult(ok=False, message=decision.reason, steps_executed=executed)
 
@@ -250,6 +265,7 @@ class ActionExecutor:
                     return ExecutionResult(False, "Screen changed before input.", executed)
                 check = verify()
                 if not check.ok:
+                    event("actions", "pre_input_blocked", action=step.action)
                     self._guard.mark_failed(step, snapshot)
                     return ExecutionResult(ok=False, message=check.reason, steps_executed=executed, cancelled=is_cancelled())
 

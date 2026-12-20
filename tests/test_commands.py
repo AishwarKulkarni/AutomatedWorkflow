@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from core.commands import ActionValidationError, validate_batch, validate_step
-from core.shortcuts import LocalCommands
+from core.commands import ActionValidationError, validate_batch, validate_step, validation_reason_code
+from core.shortcuts import LocalCommands, _OPEN_NAMES
 
 
 def test_validate_batch_enforces_size_coords_and_step_effect():
@@ -36,6 +36,52 @@ def test_validate_batch_enforces_size_coords_and_step_effect():
     ])
     assert len(steps) == 3
     assert steps[0].target == "downloads"
+
+
+def test_validation_diagnostics_identify_step_without_logging_model_content():
+    with pytest.raises(ActionValidationError) as caught:
+        validate_batch([
+            {"action": "wait", "wait_ms": 0, "effect": "none"},
+            {"action": "type", "text": "private message", "effect": "private message"},
+        ])
+    assert caught.value.step_index == 2
+    assert validation_reason_code(caught.value) == "invalid_effect"
+    assert "private message" not in validation_reason_code(caught.value)
+
+
+def test_polite_open_aliases_remain_local_commands():
+    commands = LocalCommands()
+    assert commands.match("can you open file managegr?")[0].target == "file manager"
+    assert commands.match("open brave browser")[0].target == "brave"
+
+
+@pytest.mark.parametrize("phrase,target", [
+    ("Can you open browser?", "browser"),
+    ("Can you please launch browser Brave?", "brave"),
+    ("Can you open Brave?", "brave"),
+    ("Would you please start Microsoft Edge for me?", "microsoft edge"),
+    ("Please open my Downloads folder", "downloads"),
+    ("I want you to launch Visual Studio Code", "visual studio code"),
+    ("Hey Notch, can you please open Firefox for me", "firefox"),
+])
+def test_natural_open_requests_choose_one_allowlisted_target(phrase, target):
+    assert LocalCommands().match(phrase)[0].target == target
+
+
+def test_natural_open_avoids_negations_and_combined_requests():
+    commands = LocalCommands()
+    assert commands.match("Don't open Brave") is None
+    assert commands.match("How do I open Brave?") is None
+    assert commands.match("Can you explain how to open Brave?") is None
+    assert commands.match("label open Brave") is not None and commands.match("label open Brave")[0].action == "label"
+    assert commands.match("Open Brave and delete my files") is None
+    assert commands.match("Open Chrome or Firefox") is None
+
+
+def test_natural_open_names_cover_windows_allowlist():
+    from drivers.app_catalog import APPLICATIONS
+    from drivers.apps import _ALLOWED_EXES, _ALLOWED_URIS, _FOLDER_ALIASES
+    assert set(APPLICATIONS) | set(_ALLOWED_EXES) | set(_ALLOWED_URIS) | set(_FOLDER_ALIASES) <= _OPEN_NAMES
 
 
 def test_local_commands_and_15s_scroll_followup():

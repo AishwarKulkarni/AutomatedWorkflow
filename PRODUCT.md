@@ -61,6 +61,9 @@ Every spoken or typed request routes in strict order:
 4. **Local pointing** (`point to <label>` via UIA first, then offline WinRT OCR)
 5. **Active AI provider**
 
+Direct requests to open or launch a named allowlisted app or folder can include polite wording. If both `browser` and a specific browser such as `Brave` are named, the specific browser wins. Negated, combined, and ambiguous requests are not reduced to one local launch.
+Ordinary conversation uses the selected AI provider without screen capture or desktop tools. Current-screen questions and direct desktop requests enable screen observation and the guarded Action tool.
+
 ### Action Schema (`desktop` tool, 1–8 steps, normalized `0..1000 × 0..1000`)
 - **Pointer/keyboard:** `move`, `click`, `double_click`, `right_click`, `scroll` (`|dy| <= 3000`), `press` (canonical chords, ≤4 modifiers), `type` (1–5000 chars)
 - **OS/media:** `open` (allowlisted Windows apps & folders only, no shell), `copy_region`, `record` (1–15 s silent WebM), `wait`

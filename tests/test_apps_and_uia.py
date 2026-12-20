@@ -20,6 +20,8 @@ def test_apps_allowlist_blocks_injection_and_opens_folder_without_shell(tmp_path
     assert resolve_allowed_target("../../windows/system32/cmd.exe") is None
     assert resolve_allowed_target("curl http://evil.example") is None
     assert open_allowed_target("evil.exe", home_dir=tmp_path).ok is False
+    assert resolve_allowed_target("file managegr") == resolve_allowed_target("file manager")
+    assert resolve_allowed_target("brave browser") == resolve_allowed_target("brave")
 
 
 def test_uia_filter_excludes_password_and_edit_and_hashes_runtime_id():

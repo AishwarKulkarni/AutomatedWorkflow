@@ -8,6 +8,8 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication
 
 from core.agent import NotchAgent
+from core.diagnostics import configure_debug_logging, event
+from core.config import ConfigStore
 from core.secrets import SecretVault, take_provider_env
 from drivers.uia_worker import UiaWorkerClient
 from drivers.windows import WindowsDriver
@@ -31,10 +33,13 @@ def _acquire_single_instance(name: str = _INSTANCE_NAME) -> QLocalServer | None:
 
 def main() -> None:
     take_provider_env()
+    configure_debug_logging(ConfigStore().data_dir, console=True)
+    event("app", "startup")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     server = _acquire_single_instance()
     if server is None:
+        event("app", "already_running")
         sys.exit(0)
 
     vault = SecretVault()
@@ -50,6 +55,7 @@ def main() -> None:
         from PyQt6.QtCore import QTimer
         QTimer.singleShot(0, agent.request_voice_start)
     exit_code = app.exec()
+    event("app", "shutdown", exit_code=exit_code)
 
     agent.shutdown()
     uia_client.stop()

@@ -30,6 +30,7 @@ _ALLOWED_EXES: dict[str, tuple[str, ...]] = {
     "calc": ("System32\\calc.exe",),
     "explorer": ("explorer.exe",),
     "file explorer": ("explorer.exe",),
+    "file manager": ("explorer.exe",),
     "files": ("explorer.exe",),
     "paint": ("System32\\mspaint.exe",),
     "mspaint": ("System32\\mspaint.exe",),
@@ -87,6 +88,7 @@ def resolve_allowed_target(name: str, *, home_dir: Path | None = None) -> tuple[
         return None
     if ".." in key or key.startswith("-") or key.startswith("/"):
         return None
+    key = {"brave browser": "brave", "file managegr": "file manager"}.get(key, key)
 
     # 1. Known user folders
     folder_name = _FOLDER_ALIASES.get(key)

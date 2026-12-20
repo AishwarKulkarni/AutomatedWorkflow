@@ -4,6 +4,8 @@ import os
 import threading
 import time
 
+from core.diagnostics import event
+
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from runtime.installer import RuntimeInstaller, probe_codex
@@ -58,11 +60,14 @@ class PreparationController(QObject):
         QTimer.singleShot(1000, self.automatic_check)
 
     def cancel(self):
+        event("preparation", "cancel_requested")
         self.cancelled.set()
 
     def _run(self, work):
         if self.busy:
+            event("preparation", "busy")
             return
+        event("preparation", "started")
         self.busy = True
         self.cancelled.clear()
         self.status.emit("Preparing…", True)
@@ -72,9 +77,12 @@ class PreparationController(QObject):
                 if self.cancelled.is_set():
                     message = "Cancelled. Choose Download or Test to retry."
                 self.status.emit(message, False)
+                event("preparation", "finished", cancelled=self.cancelled.is_set())
             except DownloadError as exc:
+                event("preparation", "download_failed", cancelled=self.cancelled.is_set())
                 self.status.emit("Cancelled." if self.cancelled.is_set() else str(exc), False)
             except Exception:
+                event("preparation", "failed", cancelled=self.cancelled.is_set())
                 self.status.emit("Cancelled." if self.cancelled.is_set() else
                                  "Preparation failed. Check your connection and free space, then retry.", False)
             finally:
@@ -82,6 +90,7 @@ class PreparationController(QObject):
         threading.Thread(target=run, daemon=True).start()
 
     def install(self, kind):
+        event("preparation", "install_requested", kind=kind)
         if self.agent._voice_active or self.agent._voice_starting:
             self.status.emit("Stop voice control before installing.", False)
             return

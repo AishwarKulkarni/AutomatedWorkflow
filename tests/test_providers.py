@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import urllib.error
 
 import pytest
 
@@ -52,6 +53,16 @@ def test_custom_gateway_url_rules_ollama_cloud_block_and_probe():
         opener=lambda _req, _t: _FakeHttpResp({"choices": [{"message": {"content": "ok"}}]}),
     )
     assert gw.probe_vision() is True
+
+
+def test_custom_gateway_reports_server_failure_without_raw_http_error():
+    def failing(_request, _timeout):
+        raise urllib.error.HTTPError("http://127.0.0.1:11434/v1/chat/completions", 500,
+                                     "Internal Server Error", {}, None)
+
+    gateway = CustomGatewayProvider("http://127.0.0.1:11434/v1", "qwen3-vl:2b-instruct", opener=failing)
+    with pytest.raises(ProviderError, match="having trouble right now"):
+        gateway.ask([{"role": "user", "content": "Search for YouTube"}])
 
 
 def test_openai_store_false_gemini_openrouter_and_local_vision_guard():

@@ -26,6 +26,7 @@ def main(argv=None):
     from PyQt6.QtWidgets import QApplication
     from core.agent import NotchAgent
     from core.config import ConfigStore
+    from core.diagnostics import configure_debug_logging, event
     from drivers.windows import WindowsDriver
     from drivers.uia_worker import UiaWorkerClient
     from ui.ui import Notch
@@ -33,6 +34,8 @@ def main(argv=None):
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     store = ConfigStore(Path(args.data_dir) if args.data_dir else None)
+    configure_debug_logging(store.data_dir)
+    event("app", "headless_started")
     notch = Notch(config_store=store, secret_vault=SecretVault())
     if args.provider:
         notch.update_option("provider", args.provider)

@@ -74,6 +74,30 @@ class ActionValidationError(ValueError):
     """Raised when an Action batch violates schema or safety rules."""
 
 
+def validation_reason_code(error: Exception) -> str:
+    """Classify a schema error without exposing model supplied values in logs."""
+    message = str(error)
+    if "missing or invalid effect" in message:
+        return "invalid_effect"
+    if message.startswith("Unsupported action:"):
+        return "unsupported_action"
+    if message.startswith("Invalid modifier:"):
+        return "invalid_modifier"
+    if message.startswith("Invalid key:"):
+        return "invalid_key"
+    if message.startswith("Action batch"):
+        return "invalid_batch_size_or_type"
+    if message.startswith("Each action step"):
+        return "invalid_step_type"
+    if message.startswith(("x ", "y ", "x2 ", "y2 ")):
+        return "invalid_coordinates"
+    for prefix in ("scroll.dy", "press.modifiers", "type.text", "open.target",
+                   "record.duration_s", "wait.wait_ms", "label.text"):
+        if message.startswith(prefix):
+            return "invalid_" + prefix.replace(".", "_")
+    return "other_validation_error"
+
+
 @dataclass(frozen=True)
 class ActionStep:
     """Validated discrete desktop Action."""
@@ -215,4 +239,11 @@ def validate_batch(raw_steps: Any) -> list[ActionStep]:
         raise ActionValidationError("Action batch must be a list")
     if len(raw_steps) < 1 or len(raw_steps) > MAX_BATCH_SIZE:
         raise ActionValidationError(f"Action batch must contain 1..{MAX_BATCH_SIZE} steps (got {len(raw_steps)})")
-    return [validate_step(item) for item in raw_steps]
+    validated = []
+    for index, item in enumerate(raw_steps, 1):
+        try:
+            validated.append(validate_step(item))
+        except ActionValidationError as error:
+            error.step_index = index
+            raise
+    return validated

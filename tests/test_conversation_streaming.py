@@ -88,9 +88,54 @@ def test_followup_receives_history_without_screen_and_new_chat_clears_context(qa
         notch.close()
 
 
+@pytest.mark.parametrize("prompt", ["hey", "Tell me a joke about computers"])
+def test_conversation_uses_text_only_provider_without_screen_or_desktop_tools(qapp, tmp_path, prompt):
+    from providers.base import AIProvider, ProviderResponse
+    class NoScreen(FakeDriver):
+        def capture_screen(self):
+            pytest.fail("Greeting captured the desktop")
+    class Provider(AIProvider):
+        def ask(self, messages, **kwargs):
+            assert self.tools_enabled is False
+            assert kwargs["screenshot_b64"] is None
+            assert kwargs["controls_text"] == ""
+            return ProviderResponse(text="Hey! How can I help?")
+    notch = Notch(config_store=ConfigStore(tmp_path))
+    agent = NotchAgent(notch, NoScreen(), provider_factory=lambda *_: Provider(), async_turns=False)
+    try:
+        agent.submit_request(prompt)
+        assert "Hey! How can I help?" in notch.chat.toPlainText()
+    finally:
+        agent.shutdown()
+        notch.close()
+
+
 def test_history_is_bounded_and_visual_requests_keep_screen_access():
     from core.conversation import bounded_history, conversation_only
     history = bounded_history([{"role":"user","content":"a"*9000} for _ in range(30)])
     assert sum(len(m["content"]) for m in history) <= 16000
     assert conversation_only("Summarize your last reply", history)
+    assert conversation_only("hey", [])
+    assert conversation_only("Hello, Notch!", [])
+    assert not conversation_only("hey, open Brave", [])
     assert not conversation_only("Summarize your last reply and click the button", history)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Tell me a joke", "What is a screenshot?", "How do I open a browser?",
+    "Can you explain how search engines work?", "Brainstorm names for a project",
+    "Write a short thank-you note", "Tell me about Python lists",
+    "I play guitar and like music", "We should search for that later",
+])
+def test_normal_conversation_needs_no_desktop_context(prompt):
+    from core.conversation import conversation_only
+    assert conversation_only(prompt, [])
+
+
+@pytest.mark.parametrize("prompt", [
+    "What is on my screen?", "Summarize this page", "What do you see?",
+    "Please click the button", "Can you search for YouTube?", "Do it",
+])
+def test_desktop_intent_keeps_screen_or_tools_available(prompt):
+    from core.conversation import conversation_only
+    assert not conversation_only(prompt, [])

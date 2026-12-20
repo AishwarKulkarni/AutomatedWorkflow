@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from core.diagnostics import event
+
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -153,6 +155,7 @@ class Notch(NotchShell):
             self.collapse()
 
     def _on_global_hotkey(self, action: str) -> None:
+        event("ui", "hotkey", action=action)
         if action == "voice":
             self.toggle_listening()
         elif action == "toggle":
@@ -169,6 +172,7 @@ class Notch(NotchShell):
             listening=self._listening,
             expanded=self.expanded,
         )
+        event("ui", "escape", outcome=outcome)
         if outcome == "stop":
             self.stop_requested.emit()
         elif outcome == "collapse":
@@ -176,6 +180,7 @@ class Notch(NotchShell):
         return outcome
 
     def toggle_listening(self) -> None:
+        event("voice", "toggle", active=not self._listening)
         self._listening = not self._listening
         self.ptt_btn.set_active(self._listening)
         self.set_task_active(self._listening)
@@ -183,6 +188,7 @@ class Notch(NotchShell):
         self.voice_toggle_requested.emit()
 
     def stop_active_task(self) -> None:
+        event("ui", "task_stopped")
         self._listening = False
         self.ptt_btn.set_active(False)
         self.set_task_active(False)
@@ -215,10 +221,12 @@ class Notch(NotchShell):
             self.append_assistant_reply(result.message)
 
     def expand(self) -> None:
+        event("ui", "expanded")
         self.overlay.set_suppressed(True)
         super().expand()
 
     def collapse(self, animated: bool = True) -> None:
+        event("ui", "collapsed")
         super().collapse(animated=animated)
         self.overlay.set_suppressed(False)
 
@@ -227,6 +235,7 @@ class Notch(NotchShell):
         self.settings_page.load_preferences(self.preferences)
 
     def update_option(self, name: str, value: object) -> None:
+        event("settings", "update_requested", name=name)
         if name == "start_at_login":
             from drivers.startup import set_launch_at_login
             try:
@@ -240,6 +249,7 @@ class Notch(NotchShell):
             candidate = set_option(self.preferences, name, value)
             self.config_store.save_preferences(candidate)
         except (ValueError, OSError):
+            event("settings", "update_failed", name=name)
             if name == "start_at_login":
                 try:
                     set_launch_at_login(bool(self.preferences.get("start_at_login")))
@@ -249,6 +259,7 @@ class Notch(NotchShell):
             self.settings_page.load_preferences(self.preferences)
             return
         self.preferences = candidate
+        event("settings", "update_saved", name=name)
         if name in ("provider", "review_mode") or self.preferences.get("review_mode") != old_review:
             self.guard.policy = ApprovalPolicy(self.preferences["review_mode"])
             self.settings_page.load_preferences(self.preferences)
@@ -265,28 +276,35 @@ class Notch(NotchShell):
         self.update_option("hotkeys", hotkeys)
 
     def _on_test_connection(self) -> None:
+        event("settings", "connection_test_requested")
         self.settings_page.show_status("Testing connection...")
         self.test_connection_requested.emit()
 
     def _save_api_key(self, provider: str, key: str) -> None:
+        event("settings", "credential_save_requested", provider=provider)
         vault = self.secret_vault or SecretVault()
         base_url = str(self.preferences.get("custom_base_url") or "") if provider == "custom" else ""
         try:
             vault.save_key(provider, key, base_url=base_url)
         except Exception as exc:
+            event("settings", "credential_save_failed", provider=provider)
             self.settings_page.show_status(f"Could not save key: {exc}")
 
     def _save_workflow(self, name: str, steps: list[str]) -> None:
+        event("workflow", "save_requested", steps=len(steps))
         try:
             self.workflow_store.save(name, steps, source="ui")
         except ValueError as exc:
+            event("workflow", "save_failed")
             self.workflows_page.status_label.setText(str(exc))
             return
         self.workflows_page._clear_editor()
         self.workflows_page.status_label.setText("Workflow saved.")
         self._refresh_workflows()
+        event("workflow", "saved")
 
     def _delete_workflow(self, name: str) -> None:
+        event("workflow", "delete_requested")
         self.workflow_store.delete(name, source="ui")
         self._refresh_workflows()
 
@@ -312,6 +330,7 @@ class Notch(NotchShell):
         )
 
     def _open_setup(self) -> None:
+        event("setup", "opened")
         self.update_option("setup_step", "welcome")
         self.setup_page.set_step("welcome")
         self.switch_view("setup")
@@ -319,10 +338,12 @@ class Notch(NotchShell):
             self.expand()
 
     def _complete_setup(self) -> None:
+        event("setup", "completed")
         self.update_option("onboarded", True)
         self.switch_view("chat")
 
     def start_new_chat(self) -> None:
+        event("chat", "new_chat")
         self.chat_reset.emit()
         self._messages.clear()
         self.config_store.clear_chats()
@@ -359,6 +380,7 @@ class Notch(NotchShell):
         text = self.input.text().strip()
         if not text:
             return
+        event("chat", "message_sent", characters=len(text))
         self.input.clear()
         self._messages.append({"role": "user", "content": text})
         self.config_store.save_chats(self._messages)

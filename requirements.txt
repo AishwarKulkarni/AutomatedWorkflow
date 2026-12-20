@@ -1,13 +1,15 @@
 PyQt6==6.8.1
-requests
-python-dotenv
-keyboard
+Pillow>=10.0.0
 pytest
-faster-whisper
-sounddevice
-numpy
-scipy
-edge-tts>=7.3.1
-Pillow
-pywebrtc-audio
-uiautomation
+
+# Windows desktop automation & local audio (already installed in venv)
+comtypes>=1.4.0
+uiautomation>=2.0.0
+sounddevice>=0.5.0
+
+# Optional: offline Windows 11 WinRT OCR (point/label-only, secondary to UIA)
+# pip install winrt-Windows.Media.Ocr winrt-Windows.Graphics.Imaging winrt-Windows.Storage.Streams
+
+# Live transport and standard video export
+websockets==15.0.1
+av>=14,<19

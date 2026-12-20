@@ -1,44 +1,40 @@
-"""Atoms: Text input and combo box controls for Notch."""
+"""Atoms: Text input controls for Notch."""
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QComboBox, QLineEdit, QWidget
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import QLineEdit, QWidget
 
-from ui.tokens import BORDER, FONT, INPUT_PLACEHOLDER, TEXT
+from ui.tokens import INPUT_HEIGHT, INPUT_PLACEHOLDER, build_input_style
 
 
 class ChatLineEdit(QLineEdit):
-    """Primary pill input field that also displays expanded activity status as placeholder."""
+    """Primary chat input field styled strictly from design tokens."""
+
+    submit_released = pyqtSignal()
 
     def __init__(self, placeholder: str = INPUT_PLACEHOLDER, parent: QWidget | None = None):
         super().__init__(parent)
+        self._submit_pending = False
         self.setPlaceholderText(placeholder)
-        self.setFixedHeight(44)
-        self.setStyleSheet(f"""
-            QLineEdit {{
-                background-color: #1A1A1C;
-                color: {TEXT};
-                border-radius: 22px;
-                padding: 0 20px;
-                border: 1px solid {BORDER};
-                font: 14px {FONT};
-            }}
-            QLineEdit:focus {{
-                border: 1px solid #45454A;
-                background-color: #1E1E20;
-            }}
-        """)
+        self.setFixedHeight(INPUT_HEIGHT)
+        self.setStyleSheet(build_input_style())
 
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.isAutoRepeat():
+                event.accept()
+                return
+            self._submit_pending = True
+        super().keyPressEvent(event)
 
-class EditableModelComboBox(QComboBox):
-    """Editable combo box for choosing or entering an LLM model ID."""
+    def keyReleaseEvent(self, event):
+        super().keyReleaseEvent(event)
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.isAutoRepeat():
+            pending, self._submit_pending = self._submit_pending, False
+            if pending and self.hasAcceptableInput():
+                self.submit_released.emit()
 
-    def __init__(self, placeholder: str, accessible_name: str, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setEditable(True)
-        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.setAccessibleName(accessible_name)
-        line_edit = self.lineEdit()
-        if line_edit is not None:
-            line_edit.setPlaceholderText(placeholder)
+    def focusOutEvent(self, event):
+        self._submit_pending = False
+        super().focusOutEvent(event)

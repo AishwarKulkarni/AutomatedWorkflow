@@ -1,20 +1,26 @@
 """Atomic UI building blocks."""
 
-from ui.atoms.buttons import ActionButton, IconButton, MicButton
-from ui.atoms.inputs import ChatLineEdit, EditableModelComboBox
-from ui.atoms.labels import BrandLabel, ErrorLabel, HintLabel, SectionTitleLabel, StatusLabel
-from ui.atoms.wave_widget import WaveWidget
+from ui.atoms.buttons import DangerButton, IconButton, MicButton, PrimaryButton, SecondaryButton
+from ui.atoms.controls import Badge, ToggleSwitch
+from ui.atoms.inputs import ChatLineEdit
+from ui.atoms.labels import BodyLabel, BrandLabel, CaptionLabel, HeadingLabel, TitleLabel
+from ui.atoms.pixel_eyes import AGENT_EYE_STATES, EyeExpression, PixelEyesWidget
 
 __all__ = [
-    "ActionButton",
+    "AGENT_EYE_STATES",
+    "Badge",
+    "BodyLabel",
     "BrandLabel",
+    "CaptionLabel",
     "ChatLineEdit",
-    "EditableModelComboBox",
-    "ErrorLabel",
-    "HintLabel",
+    "DangerButton",
+    "EyeExpression",
+    "HeadingLabel",
     "IconButton",
     "MicButton",
-    "SectionTitleLabel",
-    "StatusLabel",
-    "WaveWidget",
+    "PixelEyesWidget",
+    "PrimaryButton",
+    "SecondaryButton",
+    "TitleLabel",
+    "ToggleSwitch",
 ]

@@ -6,3 +6,9 @@ __pycache__/
 *.pyc
 *.pyo
 *.pydsrc\__pycache__
+# Isolated runtime download and startup verification
+.runtime-validation/
+
+# Build output
+build/
+dist/

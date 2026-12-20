@@ -1,52 +1,62 @@
-"""Template: Frameless Dynamic-Island window shell, animations, and page layout."""
+"""Template: Frameless Dynamic-Island window shell, animations, hover Stop Circle, and layout."""
 
 from __future__ import annotations
 
-from typing import Callable
-
-from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QTimer, Qt
-from PyQt6.QtGui import QColor, QKeyEvent
+from PyQt6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QGraphicsDropShadowEffect,
+    QHBoxLayout,
     QMainWindow,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from ui.molecules import NotchHeader
-from ui.organisms import ChatPanel, SettingsPanel
+from ui.atoms import EyeExpression
+from ui.molecules import NotchHeader, StopButton, ViewSwitcher
+from ui.organisms import ChatPanel, SettingsPanel, SetupPanel, WorkflowsPanel
 from ui.tokens import (
-    ACCENT,
-    COLLAPSED_ACTIVE_WIDTH,
+    ANIM_MORPH_MS,
     COLLAPSED_HEIGHT,
-    COLLAPSED_IDLE_WIDTH,
+    COLLAPSED_PANEL_PAD_X,
+    COLLAPSED_PANEL_PAD_Y,
+    COLLAPSED_SHADOW_BOTTOM,
+    COLLAPSED_SHADOW_LEFT,
+    COLLAPSED_SHADOW_RIGHT,
+    COLLAPSED_SHADOW_TOP,
+    COLLAPSED_WIDTH,
+    EXPANDED_PANEL_PAD,
+    EXPANDED_SHADOW_MARGIN,
     EXPANDED_SIZE,
     INPUT_PLACEHOLDER,
     NOTCH_TOP_MARGIN,
+    RADIUS_SHELL,
+    SHADOW_COLOR_RGBA,
+    SPACE_3,
+    STOP_CIRCLE_GAP,
+    STOP_CIRCLE_SIZE,
+    STOP_CIRCLE_ZONE,
     build_panel_style,
     collapsed_radius,
-    strip_emojis,
+    reduced_motion_enabled,
 )
-from utils.utils import _steal_windows_focus
 
 
 class NotchShell(QMainWindow):
-    """Floating Dynamic-Island presentation shell independent of agent/voice logic."""
+    """Floating Dynamic-Island presentation shell with collapsed Eyes and expanded body."""
 
-    def __init__(
-        self,
-        *,
-        preferred_model_fn: Callable[[str], str] | None = None,
-        is_busy_fn: Callable[[], bool] | None = None,
-    ):
+    stop_requested = pyqtSignal()
+
+    def __init__(self):
         super().__init__()
         self.expanded = False
-        self._collapsed_status = ""
-        self._expanded_status = ""
-        self._tts_active = False
+        self._task_active = False
+        self._hovered = False
+        self._agent_state = "idle"
+        self._reduced_motion = reduced_motion_enabled()
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -56,8 +66,14 @@ class NotchShell(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         outer = QWidget()
-        outer_layout = QVBoxLayout(outer)
-        outer_layout.setContentsMargins(16, 12, 16, 16)
+        self._outer_layout = QHBoxLayout(outer)
+        self._outer_layout.setContentsMargins(
+            COLLAPSED_SHADOW_LEFT,
+            COLLAPSED_SHADOW_TOP,
+            COLLAPSED_SHADOW_RIGHT,
+            COLLAPSED_SHADOW_BOTTOM,
+        )
+        self._outer_layout.setSpacing(0)
         self.setCentralWidget(outer)
 
         self.panel = QFrame()
@@ -67,81 +83,148 @@ class NotchShell(QMainWindow):
         shadow = QGraphicsDropShadowEffect(self.panel)
         shadow.setBlurRadius(20)
         shadow.setOffset(0, 4)
-        shadow.setColor(QColor(0, 0, 0, 120))
+        shadow.setColor(QColor(*SHADOW_COLOR_RGBA))
         self.panel.setGraphicsEffect(shadow)
-        outer_layout.addWidget(self.panel)
+        self._outer_layout.addWidget(self.panel)
+
+        # Transparent right-side hover slot holding the external Stop Circle in Collapsed View.
+        self._stop_zone = QWidget()
+        self._stop_zone.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._stop_zone.setFixedWidth(STOP_CIRCLE_ZONE)
+        stop_zone_layout = QHBoxLayout(self._stop_zone)
+        stop_zone_layout.setContentsMargins(STOP_CIRCLE_GAP, 0, 0, 0)
+        stop_zone_layout.setSpacing(0)
+        self.stop_circle = StopButton()
+        self.stop_circle.hide()
+        self.stop_circle.stop_clicked.connect(self.stop_requested.emit)
+        stop_zone_layout.addWidget(self.stop_circle, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._outer_layout.addWidget(self._stop_zone)
 
         self._panel_layout = QVBoxLayout(self.panel)
-        self._panel_layout.setContentsMargins(16, 3, 16, 3)
-        self._panel_layout.setSpacing(12)
+        self._panel_layout.setContentsMargins(
+            COLLAPSED_PANEL_PAD_X,
+            COLLAPSED_PANEL_PAD_Y,
+            COLLAPSED_PANEL_PAD_X,
+            COLLAPSED_PANEL_PAD_Y,
+        )
+        self._panel_layout.setSpacing(SPACE_3)
 
         self.header = NotchHeader()
+        self.view_switcher = ViewSwitcher("chat")
+        self.header.set_view_switcher(self.view_switcher)
         self._panel_layout.addWidget(self.header)
 
-        self.pages = QStackedWidget()
-        self.pages.hide()
-        self._panel_layout.addWidget(self.pages, 1)
-
+        self.body_stack = QStackedWidget()
         self.chat_page = ChatPanel()
-        self.pages.addWidget(self.chat_page)
+        self.workflows_page = WorkflowsPanel()
+        self.settings_page = SettingsPanel()
+        self.setup_page = SetupPanel()
+        self.body_stack.addWidget(self.chat_page)
+        self.body_stack.addWidget(self.workflows_page)
+        self.body_stack.addWidget(self.settings_page)
+        self.body_stack.addWidget(self.setup_page)
+        self.chat_page.hide()
+        self.workflows_page.hide()
+        self.settings_page.hide()
+        self.setup_page.hide()
+        self.body_stack.hide()
+        self._panel_layout.addWidget(self.body_stack, 1)
 
-        self.settings_page = SettingsPanel(
-            preferred_model_fn=preferred_model_fn,
-            is_busy_fn=is_busy_fn,
-        )
-        self.pages.addWidget(self.settings_page)
+        self.view_switcher.tab_changed.connect(self.switch_view)
+        self._active_view = "chat"
 
-        # Compatibility aliases for direct widget access by coordinator/tests
+        # Direct widget aliases
         self.notch_label = self.header.notch_label
-        self.status_label = self.header.status_label
-        self.wave_widget = self.header.wave_widget
+        self.eyes_widget = self.header.eyes_widget
         self.new_chat_btn = self.header.new_chat_btn
-        self.settings_btn = self.header.settings_btn
-
         self.chat = self.chat_page.transcript
-        self.error_label = self.chat_page.error_label
-        self.approval_bar = self.chat_page.approval_bar
-        self.approval_label = self.chat_page.approval_bar.approval_label
-        self.approve_btn = self.chat_page.approval_bar.approve_btn
-        self.cancel_approval_btn = self.chat_page.approval_bar.cancel_approval_btn
         self.input = self.chat_page.input_bar.input
         self.ptt_btn = self.chat_page.input_bar.ptt_btn
 
-        self.provider_combo = self.settings_page.provider_combo
-        self.model_combo = self.settings_page.model_combo
-        self.settings_hint = self.settings_page.settings_hint
-        self.apply_settings_btn = self.settings_page.apply_settings_btn
+        self._leave_timer = QTimer(self)
+        self._leave_timer.setSingleShot(True)
+        self._leave_timer.setInterval(120)
+        self._leave_timer.timeout.connect(self._clear_hover)
 
-    # ---- Activity indicators (overridden/queried via hooks) ------------
-    def _is_mic_enabled(self) -> bool:
-        return False
-
-    def _mic_state(self) -> str:
-        return "off"
+        self._place_collapsed()
+        self._sync_eyes()
 
     def _render(self) -> None:
         pass
+
+    # ---- State & Stop Circle -------------------------------------------
+    @property
+    def task_active(self) -> bool:
+        return self._task_active
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self.eyes_widget.set_reduced_motion(self._reduced_motion)
+
+    def set_task_active(self, active: bool) -> None:
+        self._task_active = bool(active)
+        self._sync_stop_circle()
+
+    def set_agent_state(self, state: str) -> None:
+        self._agent_state = state
+        if not self.expanded:
+            self.eyes_widget.set_agent_state(state, animate=not self._reduced_motion)
+
+    def _sync_stop_circle(self) -> None:
+        should_show = (not self.expanded) and self._task_active and self._hovered
+        self.stop_circle.setVisible(should_show)
+
+    def _clear_hover(self) -> None:
+        self._hovered = False
+        self._sync_stop_circle()
+
+    def enterEvent(self, event) -> None:
+        self._leave_timer.stop()
+        self._hovered = True
+        self._sync_stop_circle()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._leave_timer.start()
+        super().leaveEvent(event)
 
     # ---- Geometry & animation ------------------------------------------
     def _screen_geometry(self) -> QRect | None:
         primary = QApplication.primaryScreen()
         return primary.geometry() if primary is not None else None
 
-    def _place(self, w: int, h: int) -> None:
+    def _collapsed_target_rect(self) -> QRect | None:
         screen = self._screen_geometry()
         if screen is None:
-            return
-        self.setGeometry((screen.width() - w) // 2, NOTCH_TOP_MARGIN, w, h)
+            return None
+        # Anchor window left so the pill itself stays dead-center on screen;
+        # the transparent Stop Circle zone extends outside its right edge.
+        pill_x = (screen.width() - COLLAPSED_WIDTH) // 2
+        total_w = COLLAPSED_WIDTH + STOP_CIRCLE_ZONE
+        return QRect(pill_x, NOTCH_TOP_MARGIN, total_w, COLLAPSED_HEIGHT)
 
-    def _animate(self, w: int, h: int) -> None:
+    def _expanded_target_rect(self) -> QRect | None:
         screen = self._screen_geometry()
         if screen is None:
+            return None
+        w, h = EXPANDED_SIZE
+        return QRect((screen.width() - w) // 2, NOTCH_TOP_MARGIN, w, h)
+
+    def _place_collapsed(self) -> None:
+        rect = self._collapsed_target_rect()
+        if rect is not None:
+            self.setGeometry(rect)
+
+    def _animate_to(self, target: QRect | None) -> None:
+        if target is None:
             return
         if hasattr(self, "anim") and self.anim.state() == QPropertyAnimation.State.Running:
             self.anim.stop()
-        target = QRect((screen.width() - w) // 2, NOTCH_TOP_MARGIN, w, h)
+        if self._reduced_motion:
+            self.setGeometry(target)
+            return
         self.anim = QPropertyAnimation(self, b"geometry")
-        self.anim.setDuration(300)
+        self.anim.setDuration(ANIM_MORPH_MS)
         self.anim.setStartValue(self.geometry())
         self.anim.setEndValue(target)
         self.anim.setEasingCurve(QEasingCurve.Type.OutExpo)
@@ -150,108 +233,123 @@ class NotchShell(QMainWindow):
     def _grab_focus(self) -> None:
         self.raise_()
         self.activateWindow()
-        _steal_windows_focus(int(self.winId()))
         self.input.setFocus()
         QTimer.singleShot(50, self.input.setFocus)
 
     def _update_panel_style(self, radius: int) -> None:
         self.panel.setStyleSheet(build_panel_style(radius))
 
-    # ---- Expand / Collapse / Pages -------------------------------------
+    # ---- Expand / Collapse ---------------------------------------------
     def toggle(self) -> None:
         if not self.isVisible():
             self.show()
         self.expand() if not self.expanded else self.collapse()
 
+    def switch_view(self, view: str) -> None:
+        pages = {
+            "chat": self.chat_page,
+            "workflows": self.workflows_page,
+            "settings": self.settings_page,
+            "setup": self.setup_page,
+        }
+        target = pages.get(view, self.chat_page)
+        self._active_view = view if view in pages else "chat"
+        self.body_stack.setCurrentWidget(target)
+        for name, page in pages.items():
+            page.setVisible(name == self._active_view and self.expanded)
+        if self._active_view in ("chat", "workflows", "settings"):
+            self.view_switcher.set_active(self._active_view, emit=False)
+        self.header.set_new_chat_visible(self._active_view == "chat")
+
     def expand(self) -> None:
         self.expanded = True
-        self.header.set_expanded(True)
-        self._sync_activity_indicator()
-        self._update_panel_style(22)
-        self._panel_layout.setContentsMargins(16, 12, 16, 16)
-        self.pages.show()
-        self.input.setPlaceholderText(self._expanded_status or INPUT_PLACEHOLDER)
-        self._render()
-        self._animate(*EXPANDED_SIZE)
-        self._grab_focus()
-
-    def collapse(self) -> None:
-        self.expanded = False
-        self._sync_activity_indicator()
-        self._update_panel_style(collapsed_radius())
-        self._panel_layout.setContentsMargins(16, 3, 16, 3)
-        self.pages.hide()
-        self.pages.setCurrentWidget(self.chat_page)
-        self.header.set_expanded(False)
-        self._update_collapsed_state()
-
-    def _show_chat(self) -> None:
-        self.pages.setCurrentWidget(self.chat_page)
-        self.input.setFocus()
-
-    def _update_collapsed_state(self, animated: bool = True) -> None:
-        if self.expanded:
-            self.status_label.hide()
-            return
-
-        if self._collapsed_status:
-            self.status_label.setText(self._collapsed_status)
-            self.status_label.show()
-        else:
-            self.status_label.setText("")
-            self.status_label.hide()
-
-        self._sync_activity_indicator()
-        is_active = bool(self._collapsed_status) or (
-            hasattr(self, "wave_widget") and not self.wave_widget.isHidden()
+        self._stop_zone.hide()
+        self.stop_circle.hide()
+        self._outer_layout.setContentsMargins(
+            EXPANDED_SHADOW_MARGIN,
+            EXPANDED_SHADOW_MARGIN,
+            EXPANDED_SHADOW_MARGIN,
+            EXPANDED_SHADOW_MARGIN,
         )
-        w = COLLAPSED_ACTIVE_WIDTH if is_active else COLLAPSED_IDLE_WIDTH
-        if is_active and self._collapsed_status:
-            text_w = max(
-                self.status_label.fontMetrics().horizontalAdvance(self._collapsed_status),
-                self.status_label.sizeHint().width(),
-            )
-            w = max(w, text_w + 60)
+        self.header.set_expanded(True)
+        self._sync_eyes()
+        self._update_panel_style(RADIUS_SHELL)
+        self._panel_layout.setContentsMargins(*EXPANDED_PANEL_PAD)
+        self.body_stack.show()
+        self.switch_view(self._active_view)
+        self.input.setPlaceholderText(INPUT_PLACEHOLDER)
+        self._render()
+        self._animate_to(self._expanded_target_rect())
+        if self._active_view == "chat":
+            self._grab_focus()
 
-        current = self.geometry()
-        if current.width() == w and current.height() == COLLAPSED_HEIGHT:
-            return
-        if animated:
-            self._animate(w, COLLAPSED_HEIGHT)
-        else:
-            self._place(w, COLLAPSED_HEIGHT)
+    def collapse(self, animated: bool = True) -> None:
+        self.expanded = False
+        self._update_panel_style(collapsed_radius())
+        self._panel_layout.setContentsMargins(
+            COLLAPSED_PANEL_PAD_X,
+            COLLAPSED_PANEL_PAD_Y,
+            COLLAPSED_PANEL_PAD_X,
+            COLLAPSED_PANEL_PAD_Y,
+        )
+        self._outer_layout.setContentsMargins(
+            COLLAPSED_SHADOW_LEFT,
+            COLLAPSED_SHADOW_TOP,
+            COLLAPSED_SHADOW_RIGHT,
+            COLLAPSED_SHADOW_BOTTOM,
+        )
+        self.body_stack.hide()
+        self.chat_page.hide()
+        self.workflows_page.hide()
+        self.settings_page.hide()
+        self.setup_page.hide()
+        self._stop_zone.show()
+        self.header.set_expanded(False)
+        self._sync_eyes()
+        self._sync_stop_circle()
+        target = self._collapsed_target_rect()
+        if animated and not self._reduced_motion:
+            self._animate_to(target)
+        elif target is not None:
+            self.setGeometry(target)
 
-    def _sync_activity_indicator(self) -> None:
-        if not hasattr(self, "wave_widget"):
-            return
+    def _sync_eyes(self) -> None:
         if self.expanded:
-            self.wave_widget.stop()
+            self.eyes_widget.set_active(False)
+            self.eyes_widget.hide()
             return
-        if self._tts_active:
-            self.wave_widget.start(color=ACCENT, animated=True)
-        elif self._is_mic_enabled() and not self._collapsed_status:
-            is_speaking = self._mic_state() == "listening"
-            self.wave_widget.start(color="#FFFFFF", animated=is_speaking)
-        else:
-            self.wave_widget.stop()
+        self.eyes_widget.set_agent_state(self._agent_state, animate=not self._reduced_motion)
+        self.eyes_widget.show()
+        self.eyes_widget.set_active(True)
 
-    def _apply_status(self, expanded_text: str, collapsed_word: str) -> None:
-        self._expanded_status = strip_emojis(expanded_text)
-        self._collapsed_status = strip_emojis(collapsed_word).split(" ")[0] if collapsed_word else ""
-        if self._expanded_status:
-            self.input.setPlaceholderText(self._expanded_status)
-        else:
-            self.input.setPlaceholderText(INPUT_PLACEHOLDER)
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+        if (
+            a0 is not None
+            and a0.button() == Qt.MouseButton.LeftButton
+            and not self.expanded
+        ):
+            self.eyes_widget.poke()
+            a0.accept()
+            return
+        super().mousePressEvent(a0)
 
-        if hasattr(self, "wave_widget") and self._collapsed_status:
-            self.wave_widget.stop()
-        self._update_collapsed_state()
+    def mouseDoubleClickEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
+            self.toggle()
+            a0.accept()
+            return
+        super().mouseDoubleClickEvent(a0)
 
     def keyPressEvent(self, a0: QKeyEvent | None) -> None:
         if a0 is not None and a0.key() == Qt.Key.Key_Escape and self.expanded:
-            if self.pages.currentWidget() is self.settings_page:
-                self._show_chat()
-            else:
-                self.collapse()
-        else:
-            super().keyPressEvent(a0)
+            self.collapse()
+            return
+        super().keyPressEvent(a0)
+
+    def event(self, a0: QEvent | None) -> bool:
+        return super().event(a0)
+
+    def closeEvent(self, a0) -> None:
+        self._leave_timer.stop()
+        self.eyes_widget.set_active(False)
+        super().closeEvent(a0)

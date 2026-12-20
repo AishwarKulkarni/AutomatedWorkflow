@@ -1,4 +1,4 @@
-"""Molecule: Chat text input field + push-to-toggle mic button."""
+"""Molecule: Chat text input field + toggle mic button."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QWidget
 
 from ui.atoms import ChatLineEdit, MicButton
-from ui.tokens import INPUT_PLACEHOLDER
+from ui.tokens import INPUT_PLACEHOLDER, SPACE_2
 
 
 class ChatInputBar(QWidget):
@@ -19,10 +19,10 @@ class ChatInputBar(QWidget):
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(SPACE_2)
 
         self.input = ChatLineEdit(INPUT_PLACEHOLDER)
-        self.input.returnPressed.connect(self.submitted.emit)
+        self.input.submit_released.connect(self.submitted.emit)
 
         self.ptt_btn = MicButton()
         self.ptt_btn.left_pressed.connect(self.mic_pressed.emit)

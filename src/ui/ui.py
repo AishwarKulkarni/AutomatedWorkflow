@@ -1,420 +1,384 @@
-"""Application page coordinator wiring NotchShell to Agent, Voice, TTS, and Hotkeys."""
+"""Thin Notch coordinator wiring shell, overlay, tray, persistence, and hotkeys."""
 
 from __future__ import annotations
 
-import logging
+from typing import Any
 
-from PyQt6.QtCore import QSettings, QTimer, Qt
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
-from agent.agent import AgentManager
-from agent.llm_client import LLMClient
-from agent.providers import PROVIDERS
-from ui.atoms import WaveWidget
-from ui.templates import NotchShell
-from ui.tokens import (
-    ACCENT,
-    BG,
-    BORDER,
-    COLLAPSED_ACTIVE_WIDTH,
-    COLLAPSED_HEIGHT,
-    COLLAPSED_IDLE_WIDTH,
-    ERROR_COLOR,
-    EXPANDED_SIZE,
-    FONT,
-    INPUT_PLACEHOLDER,
-    MUTED,
-    NOTCH_TOP_MARGIN,
-    TEXT,
-    is_stop_phrase,
-    strip_emojis,
-)
-from utils.utils import HotkeyThread
-from voice.audio_utils import EchoReferenceBuffer
-from voice.transcriber import VoiceTranscriber
-from voice.tts import TTSManager
+from core.config import ConfigStore
+from core.options import set_option
+from core.router import RequestRouter, RouteResult
+from core.safety import ApprovalPolicy, Guard
+from core.secrets import SecretVault
+from core.workflows import WorkflowStore
+from drivers.hotkey import EscCoordinator, GlobalHotkeyHook, HotkeyMatcher
+from drivers.windowing import apply_click_through, apply_no_activate, apply_window_exclusion
+from ui.atoms import EyeExpression
+from ui.templates import ApprovalOverlay, NotchShell, NotchTray, NumberBadge, OverlayMark, ScreenOverlay
+from ui.tokens import INPUT_PLACEHOLDER, set_interface_language, translate_interface
 
-logger = logging.getLogger(__name__)
+__all__ = ["EyeExpression", "INPUT_PLACEHOLDER", "Notch"]
 
 
 class Notch(NotchShell):
-    """Notch Desktop Assistant coordinator window built on NotchShell."""
+    """Top-level Notch coordinator with collapsed Eyes, overlay reply box, and persistent Chat."""
 
-    def __init__(self):
-        self._settings = QSettings("Notch", "Notch")
-        provider_id = self._settings.value("provider", "groq", type=str)
-        if provider_id not in PROVIDERS:
-            provider_id = "groq"
-        model = self._preferred_model(provider_id)
-        logger.info("Initializing Notch UI (provider=%s, model=%s)", provider_id, model)
+    _hotkey_triggered = pyqtSignal(str)
+    voice_toggle_requested = pyqtSignal()
+    message_submitted = pyqtSignal(str)
+    chat_reset = pyqtSignal()
+    workflow_run_requested = pyqtSignal(str, dict)  # (name, values)
+    test_connection_requested = pyqtSignal()
 
-        self._current_session_file = None
-        self._pending_prompt: str | None = None
+    def __init__(
+        self,
+        *,
+        config_store: ConfigStore | None = None,
+        workflow_store: WorkflowStore | None = None,
+        secret_vault: SecretVault | None = None,
+        enable_global_hotkeys: bool = False,
+        enable_tray: bool = False,
+    ):
+        from ui.templates.fonts import ensure_fonts
+        ensure_fonts()
+        self.config_store = config_store or ConfigStore()
+        self.workflow_store = workflow_store or WorkflowStore(self.config_store.data_dir)
+        self.secret_vault = secret_vault
+        self.preferences: dict[str, Any] = self.config_store.load_preferences()
+        set_interface_language(self.preferences.get("interface_language", "en"))
+        self._messages: list[dict[str, Any]] = self.config_store.load_chats()
+        self._listening = False
+        self._esc = EscCoordinator()
 
-        self.agent = AgentManager(client=LLMClient(provider_id, model))
-        super().__init__(
-            preferred_model_fn=self._preferred_model,
-            is_busy_fn=lambda: self.agent.isRunning() or self._pending_prompt is not None,
+        self.overlay = ScreenOverlay()
+        self.approval_overlay = ApprovalOverlay()
+        self.guard = Guard(policy=ApprovalPolicy(self.preferences.get("review_mode", "matters")))
+        self.router = RequestRouter()
+        self.hotkey_matcher = HotkeyMatcher(self.preferences.get("hotkeys"))
+        self.hotkey_hook = GlobalHotkeyHook(
+            self.hotkey_matcher,
+            on_action=lambda action: self._hotkey_triggered.emit(action),
+            is_approval_open=lambda: self.approval_overlay.is_open,
         )
+        self.tray: NotchTray | None = None
 
-        self.agent.chunk.connect(self._on_chunk)
-        self.agent.history_updated.connect(self._on_history_updated)
-        self.agent.finished_ok.connect(self._on_done)
-        self.agent.finished_incomplete.connect(self._on_incomplete)
-        self.agent.failed.connect(self._on_error)
-        self.agent.status_updated.connect(self._on_status_updated)
-        self.agent.approval_requested.connect(self._on_approval_requested)
-        self.agent.finished.connect(self._on_agent_thread_finished)
+        super().__init__()
 
-        self._status_dismiss_timer = QTimer(self)
-        self._status_dismiss_timer.setSingleShot(True)
-        self._status_dismiss_timer.timeout.connect(self._dismiss_status)
+        if self.preferences.get("reduced_motion"):
+            self.set_reduced_motion(True)
+            self.overlay.set_reduced_motion(True)
 
-        self.echo_ref = EchoReferenceBuffer()
-        self.tts = TTSManager(echo_ref=self.echo_ref)
-        self.tts.playback_started.connect(self._on_tts_started)
-        self.tts.playback_finished.connect(self._on_tts_finished)
+        self.header.new_chat_clicked.connect(self.start_new_chat)
+        self.chat_page.input_bar.submitted.connect(self.send)
+        self.chat_page.input_bar.mic_pressed.connect(self.toggle_listening)
+        self.stop_requested.connect(self.stop_active_task)
+        self._hotkey_triggered.connect(self._on_global_hotkey)
 
-        self.voice = VoiceTranscriber(
-            echo_ref=self.echo_ref,
-            is_tts_active_fn=lambda: self._tts_active,
-            is_agent_busy_fn=lambda: self.agent.isRunning(),
-        )
-        self.voice.transcription_ready.connect(self._on_transcription_ready)
-        self.voice.barge_in_detected.connect(self._on_barge_in_detected)
-        self.voice.mic_state_changed.connect(self._on_mic_state_changed)
-        self.voice.status_changed.connect(self._on_voice_status)
+        # Phase 5 organisms wiring
+        self.settings_page.load_preferences(self.preferences)
+        from PyQt6.QtWidgets import QAbstractButton, QLabel, QComboBox
+        for widget in self.findChildren(QAbstractButton) + self.findChildren(QLabel):
+            widget.setText(translate_interface(widget.text()))
+        for widget in self.findChildren(QComboBox):
+            for index in range(widget.count()):
+                widget.setItemText(index, translate_interface(widget.itemText(index)))
+        self.settings_page.option_changed.connect(self.update_option)
+        self.settings_page.api_key_submitted.connect(self._save_api_key)
+        self.settings_page.test_connection_requested.connect(self._on_test_connection)
+        self.settings_page.hotkey_preset_selected.connect(self._apply_voice_hotkey)
+        self.settings_page.hotkey_recording_changed.connect(self.hotkey_matcher.set_paused)
+        self.settings_page.clear_history_requested.connect(self.start_new_chat)
+        self.settings_page.rerun_setup_requested.connect(self._open_setup)
 
-        self._wire_shell_signals()
-        self._update_collapsed_state(animated=False)
+        self.workflows_page.workflow_saved.connect(self._save_workflow)
+        self.workflows_page.workflow_deleted.connect(self._delete_workflow)
+        self.workflows_page.workflow_run_requested.connect(self._run_workflow)
+        self._refresh_workflows()
 
-        self.hotkeys = HotkeyThread()
-        self.hotkeys.toggle.connect(self.toggle)
-        self.hotkeys.toggle_voice.connect(self.toggle_mic)
-        self.hotkeys.start()
+        self.setup_page.ai_setup.load_preferences(self.preferences)
+        self.setup_page.ai_setup.option_changed.connect(self._setup_option)
+        self.setup_page.ai_setup.key_submitted.connect(self._save_api_key)
+        self.setup_page.ai_setup.test_requested.connect(self.test_connection_requested.emit)
+        self.setup_page.set_step(str(self.preferences.get("setup_step") or "welcome"))
+        self.setup_page.step_changed.connect(lambda step: self.update_option("setup_step", step))
+        self.setup_page.hotkey_preset_selected.connect(self._apply_voice_hotkey)
+        self.setup_page.setup_completed.connect(self._complete_setup)
+
+        self._render()
+        self.protect_surfaces()
+
+        if enable_tray:
+            self._init_tray()
+        if enable_global_hotkeys:
+            self.hotkey_hook.start()
 
         app = QApplication.instance()
         if isinstance(app, QApplication):
             app.applicationStateChanged.connect(self._on_app_state_changed)
 
-    def _wire_shell_signals(self) -> None:
-        self.header.new_chat_clicked.connect(self.start_new_chat)
-        self.header.settings_clicked.connect(self._toggle_settings)
-        self.chat_page.approval_bar.decision_submitted.connect(self._resolve_approval)
-        self.chat_page.input_bar.submitted.connect(self.send)
-        self.chat_page.input_bar.mic_pressed.connect(self.toggle_mic)
-        self.settings_page.back_requested.connect(self._show_chat)
-        self.settings_page.settings_applied.connect(self._apply_model_settings)
+    def _init_tray(self) -> None:
+        self.tray = NotchTray(self)
+        self.tray.toggle_requested.connect(self.toggle)
+        self.tray.chat_requested.connect(lambda: (self.switch_view("chat"), self.expand()))
+        self.tray.settings_requested.connect(lambda: (self.switch_view("settings"), self.expand()))
+        self.tray.stop_requested.connect(self.stop_requested.emit)
+        self.tray.quit_requested.connect(self._quit_app)
+        self.tray.show()
+
+    def _quit_app(self) -> None:
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def showEvent(self, a0) -> None:
+        super().showEvent(a0)
+        self.protect_surfaces()
+
+    def protect_surfaces(self) -> None:
+        self.overlay.apply_platform_flags(
+            exclude_fn=apply_window_exclusion,
+            click_through_fn=apply_click_through,
+        )
+        self.approval_overlay.apply_platform_flags(
+            exclude_fn=apply_window_exclusion,
+            no_activate_fn=apply_no_activate,
+        )
 
     def _on_app_state_changed(self, state) -> None:
         if state != Qt.ApplicationState.ApplicationActive and self.expanded:
             self.collapse()
 
-    # ---- Settings ------------------------------------------------------
-    def _preferred_model(self, provider_id: str) -> str:
-        provider = PROVIDERS[provider_id]
-        return self._settings.value(f"models/{provider_id}", "", type=str).strip() or provider.configured_model()
+    def _on_global_hotkey(self, action: str) -> None:
+        if action == "voice":
+            self.toggle_listening()
+        elif action == "toggle":
+            self.toggle()
+        elif action == "stop":
+            self.handle_escape()
+        elif action == "approve":
+            self.approval_overlay.try_keyboard_approve()
 
-    def _update_settings_status(self) -> None:
-        self.settings_page.update_status()
+    def handle_escape(self) -> str:
+        """Stop active Task/listening first; collapse on idle or second Esc within 1 s."""
+        outcome = self._esc.handle_escape(
+            task_active=self.task_active,
+            listening=self._listening,
+            expanded=self.expanded,
+        )
+        if outcome == "stop":
+            self.stop_requested.emit()
+        elif outcome == "collapse":
+            self.collapse()
+        return outcome
 
-    def _toggle_settings(self) -> None:
-        if self.pages.currentWidget() is self.settings_page:
-            self._show_chat()
+    def toggle_listening(self) -> None:
+        self._listening = not self._listening
+        self.ptt_btn.set_active(self._listening)
+        self.set_task_active(self._listening)
+        self.set_agent_state("listen" if self._listening else "idle")
+        self.voice_toggle_requested.emit()
+
+    def stop_active_task(self) -> None:
+        self._listening = False
+        self.ptt_btn.set_active(False)
+        self.set_task_active(False)
+        self.set_agent_state("idle")
+        self.overlay.hide_reply()
+        self.overlay.clear_marks()
+        self.overlay.clear_numbers()
+        self.overlay.set_virtual_pointer(None)
+        if self.approval_overlay.is_open:
+            self.approval_overlay.dismiss()
+
+    def apply_route_result(self, result: RouteResult) -> None:
+        """Render overlay marks or Numbered Controls produced by RequestRouter."""
+        if result.route == "numbers":
+            if result.number_action == "show":
+                badges = [NumberBadge(e.number, e.control.x, e.control.y, e.control.w, e.control.h) for e in result.numbered_entries]
+                self.overlay.set_numbers(badges)
+            elif result.number_action == "hide":
+                self.overlay.clear_numbers()
+            elif result.number_action == "click":
+                self.overlay.clear_numbers()
+        marks = [
+            OverlayMark(kind=s.action, x=s.x, y=s.y, x2=s.x2, y2=s.y2, text=s.text)
+            for s in result.steps
+            if s.action in ("label", "box", "line")
+        ]
+        if marks:
+            self.overlay.set_marks(marks)
+        if result.message:
+            self.append_assistant_reply(result.message)
+
+    def expand(self) -> None:
+        self.overlay.set_suppressed(True)
+        super().expand()
+
+    def collapse(self, animated: bool = True) -> None:
+        super().collapse(animated=animated)
+        self.overlay.set_suppressed(False)
+
+    def _setup_option(self, name, value):
+        self.update_option(name, value)
+        self.settings_page.load_preferences(self.preferences)
+
+    def update_option(self, name: str, value: object) -> None:
+        if name == "start_at_login":
+            from drivers.startup import set_launch_at_login
+            try:
+                set_launch_at_login(bool(value))
+            except OSError:
+                self.settings_page.show_status("Could not update Windows startup. Check the installation.")
+                self.settings_page.load_preferences(self.preferences)
+                return
+        old_review = self.preferences.get("review_mode")
+        try:
+            candidate = set_option(self.preferences, name, value)
+            self.config_store.save_preferences(candidate)
+        except (ValueError, OSError):
+            if name == "start_at_login":
+                try:
+                    set_launch_at_login(bool(self.preferences.get("start_at_login")))
+                except OSError:
+                    pass
+            self.settings_page.show_status("Could not save this setting. Check its value and use a unique shortcut.")
+            self.settings_page.load_preferences(self.preferences)
             return
-        self.settings_page.load_provider(self.agent.client.provider_id)
-        self.pages.setCurrentWidget(self.settings_page)
-        self.provider_combo.setFocus()
+        self.preferences = candidate
+        if name in ("provider", "review_mode") or self.preferences.get("review_mode") != old_review:
+            self.guard.policy = ApprovalPolicy(self.preferences["review_mode"])
+            self.settings_page.load_preferences(self.preferences)
+        elif name == "reduced_motion":
+            self.set_reduced_motion(bool(self.preferences["reduced_motion"]))
+            self.overlay.set_reduced_motion(bool(self.preferences["reduced_motion"]))
+        elif name == "hotkeys":
+            self.hotkey_matcher.update_bindings(self.preferences["hotkeys"])
+            self.settings_page.load_preferences(self.preferences)
 
-    def _apply_model_settings(self, provider_id: str, model: str) -> None:
-        if not self.agent.set_model_client(LLMClient(provider_id, model)):
-            self._update_settings_status()
+    def _apply_voice_hotkey(self, spec: str) -> None:
+        hotkeys = dict(self.preferences.get("hotkeys") or {})
+        hotkeys["voice"] = spec
+        self.update_option("hotkeys", hotkeys)
+
+    def _on_test_connection(self) -> None:
+        self.settings_page.show_status("Testing connection...")
+        self.test_connection_requested.emit()
+
+    def _save_api_key(self, provider: str, key: str) -> None:
+        vault = self.secret_vault or SecretVault()
+        base_url = str(self.preferences.get("custom_base_url") or "") if provider == "custom" else ""
+        try:
+            vault.save_key(provider, key, base_url=base_url)
+        except Exception as exc:
+            self.settings_page.show_status(f"Could not save key: {exc}")
+
+    def _save_workflow(self, name: str, steps: list[str]) -> None:
+        try:
+            self.workflow_store.save(name, steps, source="ui")
+        except ValueError as exc:
+            self.workflows_page.status_label.setText(str(exc))
             return
-        self._settings.setValue(f"models/{provider_id}", model)
-        self._settings.setValue("provider", provider_id)
-        self._settings.sync()
-        self.chat_page.clear_error()
-        self._show_chat()
+        self.workflows_page._clear_editor()
+        self.workflows_page.status_label.setText("Workflow saved.")
+        self._refresh_workflows()
 
-    # ---- Cancellation --------------------------------------------------
-    def _cancel_active_turn(self) -> None:
-        self.agent.is_cancelled = True
-        self.tts.stop()
-        self._dismiss_status()
+    def _delete_workflow(self, name: str) -> None:
+        self.workflow_store.delete(name, source="ui")
+        self._refresh_workflows()
 
-    # ---- Voice / Mic ---------------------------------------------------
-    def _is_mic_enabled(self) -> bool:
-        return getattr(self.voice, "mic_enabled", False) is True
+    def _run_workflow(self, name: str) -> None:
+        from PyQt6.QtWidgets import QInputDialog
 
-    def _mic_state(self) -> str:
-        state = getattr(self.voice, "mic_state", "off")
-        return state if isinstance(state, str) else "off"
-
-    def toggle_mic(self) -> None:
-        logger.info("Mic toggled (was_enabled=%s)", self._is_mic_enabled())
-        self.voice.toggle_mic()
-        self._update_ptt_button_style()
-        self._sync_mic_status_label()
-        self._sync_activity_indicator()
-        self._update_collapsed_state()
-
-    def toggle_voice_recording(self) -> None:
-        self.toggle_mic()
-
-    def _on_barge_in_detected(self) -> None:
-        self.tts.stop()
-
-    def _on_mic_state_changed(self, _state: str) -> None:
-        self._update_ptt_button_style()
-        self._sync_mic_status_label()
-        self._sync_activity_indicator()
-        self._update_collapsed_state()
-
-    def _on_transcription_ready(self, text: str) -> None:
-        if is_stop_phrase(text):
-            self._pending_prompt = None
-            self.approval_bar.clear_request()
-            self._cancel_active_turn()
-            if not self.input.isEnabled():
-                self.input.setDisabled(False)
-                self.input.setPlaceholderText(INPUT_PLACEHOLDER)
-            self._sync_mic_status_label()
-            self._sync_activity_indicator()
-            self._update_collapsed_state()
+        wf = self.workflow_store.load_all().get(name)
+        if wf is None:
             return
-        self.tts.stop()
-        self.input.setText(text)
-        self.send()
+        values: dict[str, str] = {}
+        for field_name in wf.placeholders:
+            val, ok = QInputDialog.getText(self, f"Run {name}", f"Enter value for '{field_name}':")
+            if not ok or not val.strip():
+                return
+            values[field_name] = val.strip()
+        self.switch_view("chat")
+        self.workflow_run_requested.emit(name, values)
 
-    def _on_voice_status(self, status: str) -> None:
-        if status in ("Audio Error", "Error loading model"):
-            self.chat_page.show_error(status)
-        elif status == "Ready" and self.error_label.text() in ("Audio Error", "Error loading model"):
-            self.chat_page.clear_error()
-        self._update_ptt_button_style()
-        self._sync_mic_status_label()
-        self._sync_activity_indicator()
-        self._update_collapsed_state()
+    def _refresh_workflows(self) -> None:
+        all_wf = self.workflow_store.load_all()
+        self.workflows_page.set_workflows(
+            {k: (v.steps, v.has_sensitive_steps, v.placeholders) for k, v in all_wf.items()}
+        )
 
-    def _sync_mic_status_label(self) -> None:
-        if self._tts_active:
-            self._status_dismiss_timer.stop()
-            self._collapsed_status = ""
-            self.status_label.setText("")
-            self.status_label.hide()
-            return
-        if not self.agent.isRunning() and not self._status_dismiss_timer.isActive() and not self.agent.has_pending_approval():
-            self._collapsed_status = ""
-            self.status_label.setText("")
-            self.status_label.hide()
+    def _open_setup(self) -> None:
+        self.update_option("setup_step", "welcome")
+        self.setup_page.set_step("welcome")
+        self.switch_view("setup")
+        if not self.expanded:
+            self.expand()
 
-    def _on_tts_started(self) -> None:
-        self._tts_active = True
-        self._status_dismiss_timer.stop()
-        self._collapsed_status = ""
-        self.status_label.setText("")
-        self.status_label.hide()
-        self._sync_activity_indicator()
-        self._update_collapsed_state()
+    def _complete_setup(self) -> None:
+        self.update_option("onboarded", True)
+        self.switch_view("chat")
 
-    def _on_tts_finished(self) -> None:
-        self._tts_active = False
-        self._sync_mic_status_label()
-        self._sync_activity_indicator()
-        self._update_collapsed_state()
-
-    def _update_ptt_button_style(self) -> None:
-        self.ptt_btn.set_active(self._is_mic_enabled())
-
-    # ---- Chat & Status -------------------------------------------------
     def start_new_chat(self) -> None:
-        self._show_chat()
-        self._pending_prompt = None
-        self.approval_bar.clear_request()
-        self._cancel_active_turn()
-        if self.agent.isRunning():
-            self.agent.wait(1500)
-        self.save_conversation()
-        session_snapshot = [dict(m) for m in getattr(self.agent, "session_history", self.agent.history)]
-        self._current_session_file = None
-        self.agent.clear_history()
+        self.chat_reset.emit()
+        self._messages.clear()
+        self.config_store.clear_chats()
         self.chat.clear()
-        self._dismiss_status()
-        self.input.setDisabled(False)
+        self.input.clear()
         self.input.setPlaceholderText(INPUT_PLACEHOLDER)
-        if session_snapshot and hasattr(self.agent, "update_memory_from_session"):
-            self.agent.update_memory_from_session(session_snapshot, background=True)
+        self.input.setFocus()
 
-    def save_conversation(self) -> None:
-        saved_path = self.agent.save_transcript(self._current_session_file)
-        if saved_path:
-            self._current_session_file = saved_path
-
-    def _on_approval_requested(self, payload: dict) -> None:
-        if not payload:
-            self.approval_bar.clear_request()
+    def append_assistant_reply(self, text: str, *, complete: bool = True) -> None:
+        """Persist assistant reply to Chat and show Pointer Reply Box if collapsed."""
+        cleaned = (text or "").strip()
+        if not cleaned:
             return
-        self.approval_bar.show_request(str(payload.get("summary") or "Confirm this action"))
+        self._messages.append({"role": "assistant", "content": cleaned})
+        self.config_store.save_chats(self._messages)
+        self._render()
+        if not self.expanded:
+            self.overlay.show_reply(cleaned, complete=complete)
 
-    def _resolve_approval(self, approved: bool) -> None:
-        if self.agent.isRunning():
-            return
-        self.tts.stop()
-        self.approval_bar.clear_request()
-        self.chat_page.clear_error()
-        self.input.setDisabled(True)
-        status = ("Running approved action...", "Running") if approved else ("Cancelling...", "Cancelling")
-        self._apply_status(*status)
-        self.agent.submit_approval(approved)
-        self.agent.is_cancelled = False
-        self.agent.start()
-        self._update_settings_status()
+    def append_user_transcript(self, text: str) -> None:
+        self._messages.append({"role": "user", "content": text})
+        self.config_store.save_chats(self._messages)
+        self._render()
+
+    def preview_reply(self, text: str) -> None:
+        messages = self._messages + [{"role": "assistant", "content": text}] if text else self._messages
+        self.chat.render_messages(messages)
+        if not self.expanded and text:
+            self.overlay.show_reply(text, complete=False)
+        elif not text:
+            self.overlay.hide_reply()
 
     def send(self) -> None:
         text = self.input.text().strip()
         if not text:
             return
-        self.tts.stop()
-        self.chat_page.clear_error()
-        self.approval_bar.clear_request()
-        self._status_dismiss_timer.stop()
         self.input.clear()
-        self.input.setDisabled(True)
-        self._apply_status("Thinking...", "Thinking")
-
-        if self.agent.isRunning():
-            self.agent.is_cancelled = True
-            if not self.agent.wait(500):
-                self._pending_prompt = text
-                return
-
-        self._start_agent_turn(text)
-
-    def _start_agent_turn(self, text: str) -> None:
-        self.agent.add_user_message(text)
-        self.agent.is_cancelled = False
-        self.agent.start()
-        self._update_settings_status()
-
-    def _on_agent_thread_finished(self) -> None:
-        pending = self._pending_prompt
-        self._pending_prompt = None
-        if pending:
-            self._start_agent_turn(pending)
-            return
-        if not self.input.isEnabled():
-            self.input.setDisabled(False)
-            if not self._expanded_status:
-                self.input.setPlaceholderText(INPUT_PLACEHOLDER)
-        self._update_settings_status()
-
-    def _on_chunk(self, _chunk: str) -> None:
+        self._messages.append({"role": "user", "content": text})
+        self.config_store.save_chats(self._messages)
         self._render()
-
-    def _on_history_updated(self, _history: list) -> None:
-        self._render()
-
-    def _on_status_updated(self, expanded_text: str, collapsed_word: str) -> None:
-        if not expanded_text and not collapsed_word:
-            self._dismiss_status()
-            return
-        clean_expanded = strip_emojis(expanded_text)
-        clean_collapsed = strip_emojis(collapsed_word)
-        if clean_collapsed.lower() in ("done", "completed", "complete", "finished"):
-            self._transition_status_done(clean_collapsed)
-            return
-        self._status_dismiss_timer.stop()
-        self._apply_status(clean_expanded, clean_collapsed)
-
-    def _transition_status_done(self, word: str = "Done") -> None:
-        clean = strip_emojis(word) or "Done"
-        self._apply_status(clean, clean)
-        self._status_dismiss_timer.stop()
-        self._status_dismiss_timer.start(1200)
-
-    def _dismiss_status(self) -> None:
-        self._status_dismiss_timer.stop()
-        self._expanded_status = ""
-        self._collapsed_status = ""
-        self.status_label.setText("")
-        self.status_label.hide()
-        if self.input.isEnabled():
-            self.input.setPlaceholderText(INPUT_PLACEHOLDER)
-        self._sync_activity_indicator()
-        self._update_collapsed_state()
-
-    def _on_done(self, success: bool = True) -> None:
-        self.input.setDisabled(False)
-        tts_content = ""
-        if self.agent.history and self.agent.history[-1]["role"] == "assistant":
-            tts_content = (self.agent.history[-1].get("content") or "").strip()
-
-        if self.agent.has_pending_approval():
-            self._apply_status("Waiting for approval...", "Waiting")
-        elif success:
-            if self._is_mic_enabled():
-                self._dismiss_status()
-            else:
-                self._transition_status_done("Done")
-        else:
-            self._dismiss_status()
-
-        self._update_collapsed_state()
-        self.input.setFocus()
-        self.save_conversation()
-        if tts_content:
-            self.tts.speak(tts_content)
-
-    def _on_error(self, msg: str) -> None:
-        logger.error("Agent error: %s", msg)
-        self._dismiss_status()
-        self.chat_page.show_error(msg)
-        self._on_done(success=False)
-
-    def _on_incomplete(self) -> None:
-        self._on_done(success=False)
+        self.message_submitted.emit(text)
 
     def _render(self) -> None:
-        messages = getattr(self.agent, "session_history", self.agent.history)
-        self.chat.render_messages(messages)
+        self.chat.render_messages(self._messages)
 
-    def closeEvent(self, a0: QCloseEvent | None) -> None:
-        logger.info("Closing Notch application")
-        self._pending_prompt = None
-        self.agent.is_cancelled = True
-        self.voice.shutdown()
-        self.tts.shutdown()
-        self.hotkeys.stop()
-        self.hotkeys.wait(1000)
-        if self.agent.isRunning():
-            self.agent.wait(1500)
-        self.save_conversation()
-        if hasattr(self.agent, "update_memory_from_session"):
-            self.agent.update_memory_from_session(background=True)
-        if hasattr(self.agent, "wait_for_memory_updates"):
-            self.agent.wait_for_memory_updates(timeout=3.0)
+    def keyPressEvent(self, a0: QKeyEvent | None) -> None:
+        if a0 is not None and a0.key() == Qt.Key.Key_Escape:
+            self.handle_escape()
+            a0.accept()
+            return
+        super().keyPressEvent(a0)
+
+    def closeEvent(self, a0) -> None:
+        self.hotkey_hook.stop()
+        if self.tray is not None:
+            self.tray.hide()
+        self.approval_overlay.close()
+        self.overlay.close()
         super().closeEvent(a0)
-        app = QApplication.instance()
-        if app is not None:
-            app.quit()
-
-
-__all__ = [
-    "ACCENT",
-    "BG",
-    "BORDER",
-    "COLLAPSED_ACTIVE_WIDTH",
-    "COLLAPSED_HEIGHT",
-    "COLLAPSED_IDLE_WIDTH",
-    "ERROR_COLOR",
-    "EXPANDED_SIZE",
-    "FONT",
-    "INPUT_PLACEHOLDER",
-    "MUTED",
-    "NOTCH_TOP_MARGIN",
-    "Notch",
-    "TEXT",
-    "WaveWidget",
-    "strip_emojis",
-]

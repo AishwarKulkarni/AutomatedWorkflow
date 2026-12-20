@@ -2,55 +2,68 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QWidget
 
-from ui.tokens import ERROR_COLOR, FONT, MUTED, TEXT
+from ui.tokens import (
+    BRAND_NAME,
+    build_body_label_style,
+    build_brand_label_style,
+    build_caption_label_style,
+    build_heading_label_style,
+    build_title_label_style,
+)
 
 
-class BrandLabel(QLabel):
-    """NotchAI title label shown in expanded mode."""
+from ui.tokens import translate_interface
 
-    def __init__(self, text: str = "NotchAI", parent: QWidget | None = None):
+class TranslatedLabel(QLabel):
+    def __init__(self, text="", parent=None):
+        super().__init__(translate_interface(text), parent)
+
+    def setText(self, text):
+        super().setText(translate_interface(text))
+
+
+class BrandLabel(TranslatedLabel):
+    """Notch title label shown in expanded mode."""
+
+    def __init__(self, text: str = BRAND_NAME, parent: QWidget | None = None):
         super().__init__(text, parent)
-        self.setStyleSheet(
-            f"QLabel {{ color: {TEXT}; font: 800 12px {FONT}; letter-spacing: 1px; background: transparent; border: none; }}"
-        )
+        self.setStyleSheet(build_brand_label_style())
 
 
-class StatusLabel(QLabel):
-    """Single-word collapsed activity indicator label."""
+class HeadingLabel(TranslatedLabel):
+    """Section or sheet heading label."""
 
     def __init__(self, text: str = "", parent: QWidget | None = None):
         super().__init__(text, parent)
-        self.setStyleSheet(
-            f"QLabel {{ color: {MUTED}; font: 800 12px {FONT}; letter-spacing: 1.5px; background: transparent; border: none; }}"
-        )
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-
-class ErrorLabel(QLabel):
-    """Inline selectable error banner label."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__("", parent)
+        self.setStyleSheet(build_heading_label_style())
         self.setWordWrap(True)
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.setStyleSheet(f"color: {ERROR_COLOR}; font: 11px {FONT}; background: transparent;")
 
 
-class SectionTitleLabel(QLabel):
-    """Panel title label (e.g. Settings)."""
-
-    def __init__(self, text: str, parent: QWidget | None = None):
-        super().__init__(text, parent)
-        self.setObjectName("SettingsTitle")
-
-
-class HintLabel(QLabel):
-    """Secondary muted instructional label."""
+class TitleLabel(TranslatedLabel):
+    """Panel / setup title label."""
 
     def __init__(self, text: str = "", parent: QWidget | None = None):
         super().__init__(text, parent)
-        self.setObjectName("SettingsHint")
+        self.setStyleSheet(build_title_label_style())
         self.setWordWrap(True)
+
+
+class BodyLabel(TranslatedLabel):
+    """Standard body copy label (>= 14 px)."""
+
+    def __init__(self, text: str = "", *, muted: bool = False, parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setStyleSheet(build_body_label_style(muted=muted))
+        self.setWordWrap(True)
+
+
+class CaptionLabel(TranslatedLabel):
+    """Smallest allowed supporting label (13 px)."""
+
+    def __init__(self, text: str = "", *, color: str | None = None, parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setStyleSheet(build_caption_label_style(color=color))
+        self.setWordWrap(True)
+

@@ -1,114 +1,142 @@
-# Project Context: Notch Desktop Automation Assistant
+# Notch System Context
 
-## Overview
+Notch is a **Windows 11-first Python/PyQt6 AI desktop agent** built as a persistent, always-on-top **Dynamic Island** with expressive OLED **Eyes**. It adapts the capabilities, workflows, and strict safety model of [Opensky](OPENSKY_ANALYSIS.md) (read-only reference folder, currently `Notch/` pending rename to `Opensky/`) into a pure Python runtime with **no Electron dependency**.
 
-**Notch** is a Python-based Jarvis-style desktop AI assistant featuring a floating, dynamic-island-style borderless UI built with PyQt6. It runs continuously in the background and can be summoned using global hotkeys (`Ctrl+Space` to toggle the UI, and `` ` `` to toggle continuous hands-free voice listening ON/OFF).
-
-Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` with Silero VAD and WebRTC AEC3 speaker echo cancellation via `pywebrtc-audio`, and Text-to-Speech via `edge-tts` decoded via `PyAV` and played through `sounddevice`) with a single-model ReAct conversational agent powered by Groq, OpenRouter, or the Gemini API. For desktop, browser, and OS tasks, Notch uses a pure-Python Windows automation layer (`uiautomation`, Win32 `ctypes`/`SendInput`, `Pillow` screenshots, and guarded PowerShell/file tools) with no static app catalog or AutoHotkey dependency.
+For canonical domain vocabulary, see [GLOSSARY.md](GLOSSARY.md). For architectural trade-offs, see `docs/adr/`.
 
 ---
 
-## Architecture and Data Flow
+## Current State vs Target Architecture
 
+### Current implementation
+The HTTP adapters declare the desktop function and preserve call IDs across tool results. The executor serializes input batches, binds AI input to the captured window and screen, checks focus during typing and rechecks click targets after pointer settling. An unchanged screen after model-directed clicking or typing ends the task conservatively. Dynamic screens can require a fresh request.
+
+Settings → Your AI → ChatGPT Plan opens browser sign-in through an installed Codex app-server. Each Task starts an ephemeral thread with the desktop dynamic tool. Tool calls use the shared executor, and the connector returns a fresh screen with the result. Chat and the Pointer Reply Box display deltas in memory until the final reply is saved. The connector requires a compatible installed CLI.
+
+Local Commands include literal typing, validated chords, browser tabs, zoom, selection, formatting, screenshot copy, recording, and pointer clicks. Named clicks resolve unique foreground controls. Workflows validate local steps before save and replay, support named clicks, cancellable four-second wait-for checks and immediate expect checks, and report the failed step number. Typed save/delete/list/run and inline placeholder arguments stay local. Sensitive Workflow steps retain mandatory review. Speculative voice execution is limited to open and scroll actions.
+
+Settings and Setup expose pinned Whisper v1.9.2 and Codex 0.178.0 Windows x64 downloads, byte progress, cancellation and retry. Archives are verified before extraction to fixed runtime names. Voice readiness uses multipart silence inference with bounded startup polling. Connector readiness checks its version executable. Microphone diagnostics capture at most five seconds and transcribe locally without executing the transcript. Setup practice waits up to 20 seconds for an external foreground window, released input and 400 ms of stable target identity/geometry. It counts only successful local actions; users may explicitly skip practice without claiming success and rerun Setup from Settings. Foreground guards ignore changing captions while retaining handle, PID, executable and bounds checks. The source accessibility worker launches by absolute file path in isolated Python so it works without PYTHONPATH or a project working directory; native hyperlink/tab/radio roles are normalized. Local AI model downloads are excluded from this preparation flow. AI requests include up to 20 recent text messages within a 16,000-character budget. Explicit conversation follow-ups omit screen capture, accessibility hints and desktop tools. New Chat cancels the current Task and clears context. Spoken requests are stored in the transcript. HTTP providers request streams and display text deltas before validating the completed tool response. OpenAI Responses requires a completed response event; Chat Completions requires a committed finish reason. Incomplete streams never execute Actions. Live task sessions now use authenticated WebSockets for Google Gemini Live, OpenAI Realtime and OpenRouter Live. Local Whisper reserves built-in commands before non-local utterance audio is sent. Screen frames update at up to one per second while a task response is pending. Approval audio stays local because the socket receive/send loop pauses while the shared executor requests review. Failed connections end the task. The next user request creates a fresh session without replaying prior Actions. See the [original feature assessment](docs/opensky-notch-feature-gaps.md).
+- `src/main.py` — single-instance `QLocalServer` lock, `take_provider_env()` secret scrubbing, wires `WindowsDriver` + `UiaWorkerClient` + `SecretVault` + `Notch` + `NotchAgent`, opens `setup` on first run.
+- `src/ui/tokens.py` — matte obsidian (`#151517`) + OLED cyan (`#36E4FF`) palette (no legacy mint `#00FF7F`), `>= 13 px` typography, focus rings, motion helper, and QSS builders.
+- `src/ui/atoms/` — `PixelEyesWidget` (20 expressions + 8 agent states + reduced motion), `IconButton`, `MicButton`, `PrimaryButton`, `SecondaryButton`, `DangerButton`, `BrandLabel` (`"Notch"`), `HeadingLabel`, `TitleLabel`, `BodyLabel`, `CaptionLabel`, `ChatLineEdit`, `ToggleSwitch`, `Badge`.
+- `src/ui/molecules/` — `NotchHeader`, `ViewSwitcher`, `ChatInputBar`, `ChatTranscript`, `StopButton`, `SettingRow`, `WorkflowRow`.
+- `src/ui/organisms/` — `ChatPanel`, `WorkflowsPanel`, `SettingsPanel` (incl. `Test connection` vision probe + Credential Manager status feedback), `SetupPanel`.
+- `src/ui/templates/` — `NotchShell` (dead-center collapsed pill + transparent hover Stop Circle zone), `ScreenOverlay` (Pointer Reply Box, `label`/`box`/`line`, Numbered Controls, Virtual Pointer), `ApprovalOverlay` (`WindowDoesNotAcceptFocus`, scroll-to-end, 400 ms mouse+keyboard settle, 24 s auto-reject), `NotchTray`.
+- `src/ui/ui.py` — thin `Notch` coordinator wiring shell, overlay, approval sheet, tray, config/workflow stores, secret vault, guard, router, hotkeys, and `{{field}}` workflow prompts.
+- `src/core/` — `agent.py` (live background turn-runner, epoch cancel, 20-round AI tool loop, thread-safe Approval Sheet bridge, local-only voice controller), `executor.py` (safe 14-action executor, JPEG encoder, streaming silent WebM recording through PyAV, zero fallback on ambiguous timeout), `config.py`, `options.py`, `secrets.py` (Windows Credential Manager via `ctypes` `advapi32`, zero plaintext fallback), `trouble.py`, `commands.py`, `shortcuts.py`, `numbers.py`, `workflows.py`, `router.py`, and `safety/` (`map.py`, `cost.py`, `question.py`, `guard.py`).
+- `src/drivers/` — `base.py`, `windows.py`, `uia_worker.py`, `apps.py`, `pointer.py`, `hotkey.py`, `windowing.py`, `ocr.py` (live Windows 11 `Windows.Media.Ocr` async integration when `winrt-*` bindings are installed; point/label-only).
+- `src/voice/` — `capture.py`, `vad.py`, `whisper_client.py`, `early.py`, `answer.py`.
+- `src/providers/` — `base.py`, `factory.py`, `stream.py`, `custom.py`, `openai.py`, `openrouter.py`, `gemini.py`, `codex.py`, `local_vision.py`, `live.py`.
+- `src/runtime/` — `downloader.py`, `whisper_server.py`, `llama_server.py`, `codex_connector.py`.
+- `tests/` — offline regression and integration tests using fake drivers, synthetic captures and provider transports.
+- `src/runtime/installer.py` — verified runtime archives install under the user data directory. Local AI model downloads are excluded.
+
+### Target Modular Architecture
+```text
+src/
+├── main.py                      # App entry, single-instance lock, env secret scrubbing
+├── ui/                          # Strict Atomic Design (PyQt6 only)
+│   ├── tokens.py                # Obsidian + OLED cyan tokens, >=13px scale, QSS builders
+│   ├── atoms/                   # PixelEyesWidget, buttons, inputs, labels, ToggleSwitch, Badge
+│   ├── molecules/               # NotchHeader, ViewSwitcher, ChatInputBar, ChatTranscript,
+│   │                            # StopButton, SettingRow, WorkflowRow
+│   ├── organisms/               # ChatPanel, WorkflowsPanel, SettingsPanel, SetupPanel
+│   ├── templates/               # NotchShell (Dynamic Island), ScreenOverlay, ApprovalOverlay
+│   └── ui.py                    # Thin Notch coordinator wiring state & controller signals
+├── core/
+│   ├── config.py                # Atomic JSON preferences & chat history (%LOCALAPPDATA%\Notch\)
+│   ├── secrets.py               # Windows Credential Manager (keyring/DPAPI), env stripping
+│   ├── options.py               # Strict allowlist validator for settings mutations
+│   ├── commands.py              # 14-action schema, strict validate() (incl. step.effect), Local Commands
+│   ├── shortcuts.py             # Exact phrase -> Action table & follow-up scroll state
+│   ├── workflows.py             # Saved Workflow templates ({{field}}), atomic persistence, replay
+│   ├── numbers.py               # Temporary Numbered Controls (max 48, 20 s TTL)
+│   ├── trouble.py               # Friendly error-to-recovery mapping
+│   └── safety/
+│       ├── guard.py             # Pre/post Action checks, focus/patch binding, replay prevention
+│       ├── cost.py              # Local risk classifier (pay/delete/run/send/record/move/agree/unknown)
+│       ├── question.py          # Plain-fact Approval Sheet text, visible Unicode escapes, multi-chunk quotes
+│       └── map.py               # Control sanitization, secret redaction, hit-testing
+├── providers/
+│   ├── base.py                  # Common adapter contract, 20-round cap, strict single tool call
+│   ├── stream.py                # 1 MiB SSE reader, fatal UTF-8, strict finish_reason commit
+│   ├── openai.py                # OpenAI Responses API (store: false) + OpenAI Realtime (opt-in)
+│   ├── gemini.py                # Gemini HTTP + Gemini Live WS (opt-in)
+│   ├── openrouter.py            # OpenRouter HTTP (+ optional Live)
+│   ├── codex.py                 # ChatGPT plan via pinned `codex app-server --stdio`
+│   ├── custom.py                # URL-bound OpenAI-compatible gateway (Ollama/LM Studio/vLLM/Azure)
+│   └── local_vision.py          # Local llama-server Qwen3-VL 2B / Ollama vision adapter
+├── voice/
+│   ├── capture.py               # 20 ms Int16 PCM mic capture (16 kHz / 24 kHz)
+│   ├── vad.py                   # Energy VAD, 260 ms local pause / 360 ms remote, 900 ms think cap
+│   ├── whisper_client.py        # Loopback HTTP client for whisper-server.exe (secret URL prefix)
+│   ├── early.py                 # Speculative transcription 120 ms into pause for fast Local Commands
+│   └── answer.py                # Local-only voice approval gate (8 quiet frames, whole-word match)
+├── drivers/
+│   ├── base.py                  # Abstract OS driver interface (enables future macOS/Linux)
+│   ├── windows.py               # ctypes SendInput (incl. scroll), ClipCursor, GetAsyncKeyState, foreground
+│   ├── uia_worker.py            # Dedicated persistent Python IUIAutomation worker (MTA, killable)
+│   ├── ocr.py                   # Offline Windows 11 WinRT Windows.Media.Ocr (point/label-only)
+│   ├── hotkey.py                # WH_KEYBOARD_LL hook (bare ` suppression, Ctrl+Space, Esc)
+│   ├── pointer.py               # Virtual Pointer borrow/restore + relative hand-delta
+│   └── apps.py                  # Allowlisted Windows app/folder & MSIX launcher (no PATH shell)
+└── runtime/
+    ├── downloader.py            # Resumable HTTPS .part downloader + SHA-256 verification
+    ├── whisper_server.py        # Managed whisper-server.exe (+ compat fallback on 0xc000001d)
+    ├── llama_server.py          # Managed llama-server.exe (Qwen3-VL 2B, --offline --no-webui)
+    └── codex_connector.py       # Optional pinned @openai/codex download (SHA-512 verified)
 ```
-┌────────────────────────────────────────────────────────┐
-│                      Notch UI                          │
-│   (PyQt6 Dynamic Island / Collapsible Floating Notch)  │
-│   • Global Hotkeys: Ctrl+Space (Toggle), ` (Mic On/Off)  │
-│   • Collapsed pill: 1-word status or audio WaveWidget  │
-│   • Expanded view: chat, textfield status, approvals   │
-└──────────────┬──────────────────────────┬──────────────┘
-               │                          │
-        User Voice/Audio            Text & Turns
-               │                          │
-        ┌──────▼──────┐            ┌──────▼───────────────────┐
-        │ Voice Layer │            │      AgentManager        │
-        │ • STT:      │            │       (QThread)          │
-        │   Whisper   │            │  • Direct ReAct loop     │
-        │   + Silero  │            │  • Guarded Action pause  │
-        │   + AEC3    │            └──────┬──────────┬────────┘
-        │ • TTS:      │                   │          │
-        │   edge-tts  │        ┌──────────▼──┐   ┌───▼────────────────┐
-        └─────────────┘        │  LLMClient  │   │ Pure-Python Tools  │
-                               │ (Groq / OR  │   │ • Desktop/UIA      │
-                               │  / Gemini)  │   │ • Real browser URL │
-                               └─────────────┘   │ • Screen capture   │
-                                                 │ • Files & PS shell │
-                                                 └────────────────────┘
-```
-
-1. **User Input:**
-   - **Keyboard:** Toggle the UI with `Ctrl+Space` and type into the input box (`Escape` collapses).
-   - **Voice:** Press `` ` `` (or click `🎙`) to toggle continuous hands-free **Mic ON / Mic OFF** mode (`VOICE_INACTIVITY_TIMEOUT`, default `120s`). `VoiceTranscriber` captures 16kHz audio via `sounddevice`, cancels Notch's own TTS via WebRTC AEC3 (`pywebrtc-audio`), segments speech with Silero VAD (`VOICE_SILENCE_TIMEOUT`, default `1.2s`), supports TTS barge-in (`VOICE_BARGE_IN_MS`, default `300ms`) and local stop phrases (`"stop"`, `"cancel"`, etc.), and transcribes via `faster-whisper`.
-2. **Sliding-Window Context & Session Memory:**
-   - `AgentManager` retains up to `MAX_CONTEXT_TURNS = 6` recent turns, compacting prior-turn tool outputs and stripping earlier screenshots (`[Earlier screenshot omitted]`) so token usage stays bounded.
-   - `MemoryManager` loads `conversations/Memory.md` (`Session Memory`) into the system prompt when populated and distills durable facts on New Chat or app exit.
-3. **Direct ReAct Tool Loop & Guarded Actions:**
-   - `LLMClient` streams OpenAI-compatible `/chat/completions` responses from Groq, OpenRouter, or Gemini (preserving Gemini thought signatures and OpenRouter reasoning details, handling bounded HTTP 429 retries and timeouts).
-   - The agent runs up to `MAX_TOOL_CALLS_PER_TURN = 16` tool calls per `Turn`.
-   - `run_command` and `write_file` are **`Guarded Action`** tools: the runtime pauses the `Turn`, displays inline **Approve / Cancel** buttons, speaks/displays the confirmation question, and waits for approval (click or spoken/typed `"yes"`/`"no"`).
-   - `capture_screen` runs on demand and attaches a compressed JPEG (`1280px` max dimension) as an ephemeral multimodal user message for the active `Turn`.
-   - Web searches use `open_url` (e.g. `https://www.google.com/search?q=...`) in the user's real browser, followed by GUI/vision inspection when needed.
 
 ---
 
-## Directory Structure and Key Files
+## Key Architectural Boundaries
 
-### Root
-- `.env`: API keys (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`), initial models (`GROQ_MODEL`, `OPENROUTER_MODEL`, `GEMINI_MODEL`), optional `GEMINI_REASONING_EFFORT`, `NOTCH_DISABLED_CAPABILITIES`, `NOTCH_LOG_LEVEL`, `NOTCH_TIMING`.
-- `requirements.txt`: `PyQt6`, `requests`, `python-dotenv`, `keyboard`, `pytest`, `faster-whisper`, `sounddevice`, `numpy`, `scipy`, `edge-tts`, `Pillow`, `pywebrtc-audio`, `uiautomation`.
-- `GLOSSARY.md`: Core domain vocabulary (`Turn`, `Guarded Action`, `Session Memory`).
-- `docs/adr/`: Architecture Decision Records (`0001-open-react-jarvis-over-gated-planner.md`, `0002-pure-python-desktop-and-real-browser-automation.md`).
-- `conversations/`: Auto-saved chat transcripts (`chat_*.md`) and `Memory.md`.
-
-### `src/`
-- `config.py`: Central paths (`PROJECT_ROOT`, `CONVERSATIONS_DIR`, `DEFAULT_MEMORY_PATH`) and region crop helpers (`normalize_region`, `parse_region_crop`).
-- `main.py`: Loads `.env`, configures logging, starts `QApplication` and `Notch`.
-- `ui/` (**Atomic Design Hierarchy**):
-  - `tokens.py`: Design tokens (`BG`, `BORDER`, `TEXT`, `MUTED`, `ACCENT`, `ERROR_COLOR`, `FONT`, dimensions), QSS style builders, and UI text utilities (`strip_emojis`, `is_stop_phrase`).
-  - `atoms/`: Smallest indivisible widgets (`WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`).
-  - `molecules/`: Functional widget groups (`NotchHeader`, `ApprovalBar`, `ChatInputBar`, `ChatTranscript` + `render_transcript_html`).
-  - `organisms/`: Complete feature panels (`ChatPanel`, `SettingsPanel`).
-  - `templates/`: Floating Dynamic Island window shell (`NotchShell` — frameless geometry, animations, focus, `QStackedWidget` navigation).
-  - `ui.py` (`Notch`): Coordinator subclassing `NotchShell` and wiring UI signals to `AgentManager`, `VoiceTranscriber`, `TTSManager`, `HotkeyThread`, and `QSettings`.
-- `capabilities/` (**Plug-and-Play Capabilities**):
-  - `base.py` (`Capability`, `CapabilityTool`, `CapabilityContext`, `ToolResult`): Core capability and tool abstractions.
-  - `registry.py` (`CapabilityRegistry`, `get_default_registry`, `reset_default_registry`): Auto-discovers capability modules in `src/capabilities/`, exports OpenAI schemas, formats tool status, checks `Guarded Action` metadata, and dispatches execution. Supports disabling via `enabled=False` or `NOTCH_DISABLED_CAPABILITIES`.
-  - Built-in capability modules: `app_launcher.py` (`open_app`), `web_browser.py` (`open_url`), `window_management.py` (`list_windows`, `focus_window`), `ui_interaction.py` (`list_ui_elements`, `click`, `type_text`, `press_keys`), `screen_vision.py` (`capture_screen`), `clipboard.py` (`clipboard`), `filesystem.py` (`read_file`, `write_file`), `shell.py` (`run_command`).
-  - `README.md`: Guide for adding, removing, or disabling capabilities.
-- `agent/`:
-  - `agent.py` (`AgentManager`): `QThread` running the ReAct tool loop, `Guarded Action` pause/resume, and ephemeral multimodal screenshot attachment via `CapabilityRegistry`.
-  - `context.py` (`build_context_messages`, `compact_tool_message`): Sliding-window turn retention and prior-turn tool/image compaction.
-  - `transcript.py` (`save_transcript`): Markdown conversation persistence.
-  - `tools.py`: Compatibility facade backed by `get_default_registry()`.
-  - `prompts.py` (`NOTCH_PERSONA_PROMPT`, `JARVIS_AUTOMATION_PROMPT`, `BASE_SYSTEM_PROMPT`, `build_system_prompt`): Spoken plain-text Jarvis persona, desktop/browser automation rules, and active capability/memory composition.
-  - `llm_client.py` (`LLMClient`): Streaming and synchronous OpenAI-compatible API client with 429 retry and error boundaries.
-  - `providers.py`: Provider configs for Groq, OpenRouter, and Gemini API.
-  - `memory_manager.py`: Persistent `Session Memory` (`Memory.md`) loader and distiller.
-- `automation/`:
-  - `desktop.py` (`DesktopAutomation`): Pure-Python Win32 `SendInput` + `uiautomation` driver (`list_windows`, `focus_window`, `open_app`, `open_url`, `list_ui_elements`, `click`, `type_text`, `press_keys`, `clipboard`).
-  - `app_locator.py` (`AppLocator`): Dynamic executable, UWP, and Start Menu (`Get-StartApps`) app resolution.
-  - `perception.py` (`DesktopPerception`, `capture_screen`): On-demand window/region/full-screen compressed JPEG capture.
-  - `system_tools.py`: `read_file`, `write_file` (guarded), and `run_command` (guarded PowerShell).
-- `voice/`: `audio_utils.py`, `transcriber.py`, `tts.py`.
-- `utils/utils.py`: `HotkeyThread` and Win32 focus helper.
+| Boundary | Rule |
+|---|---|
+| **3-Window Isolation** | `NotchShell` (Dynamic Island), `ScreenOverlay` (click-through marks, numbers, Virtual Pointer, **Pointer Reply Box**), and `ApprovalOverlay` (non-focusable **Approval Sheet**, `WDA_EXCLUDEFROMCAPTURE`) are separate top-level PyQt6 windows. |
+| **UI ↔ Automation** | `src/ui/` never executes Win32 input, reads UIA directly, or holds API keys. It emits intents and renders state. |
+| **Platform Driver Seam** | All OS-specific code lives under `src/drivers/`. Core logic (`src/core/`) depends only on `drivers/base.py`. |
+| **UIA Worker Process** | `uia_worker.py` runs out-of-process on a dedicated MTA thread so hung third-party apps can be terminated cleanly without freezing the Dynamic Island. Returns opaque SHA-256 IDs only; never returns passwords or editable values. |
+| **Local Servers** | `whisper-server.exe` and `llama-server.exe` listen only on `127.0.0.1` with an ephemeral port and random 16-byte hex URL prefix, tied to parent exit. |
+| **Secret Boundary** | API keys live exclusively in Windows Credential Manager (`keyring`/DPAPI). `*_API_KEY` env vars are captured in memory at boot and deleted from `os.environ` before spawning helpers/apps. |
 
 ---
 
-## LLM Tools Reference (13 Tools)
+## Local Data Paths (Windows)
 
-| Tool | Purpose | Guarded |
-|---|---|---|
-| `open_app` | Launch or focus any Windows app by name or executable | No |
-| `open_url` | Open an `http://`/`https://` URL or web search in the default browser | No |
-| `list_windows` | List visible open windows (`hwnd`, `title`, `process`, `active`) | No |
-| `focus_window` | Focus a window by title, process, app name, or `hwnd` | No |
-| `list_ui_elements` | Inspect visible UIA controls and center coordinates | No |
-| `click` | Click a UI control by label or `(x, y)` coordinates | No |
-| `type_text` | Type text (or paste long/multiline text) into a window | No |
-| `press_keys` | Send readable shortcuts (`ctrl+s`, `ctrl+l`, `alt+tab`, `enter`) | No |
-| `capture_screen` | Capture an on-demand JPEG screenshot for vision inspection | No |
-| `clipboard` | Get or set plain text on the Windows clipboard | No |
-| `read_file` | Read line-numbered text from a local file | No |
-| `write_file` | Write or append text to a local file | **Yes** |
-| `run_command` | Execute a PowerShell command | **Yes** |
+All persistent state lives under `%LOCALAPPDATA%\Notch\` (atomic temp-file + `os.replace` writes):
+- `preferences.json` — provider, model, review policy, hotkeys, appearance, setup state (no plaintext API keys).
+- `workflows.json` — saved Workflow names and template steps.
+- `chats.json` — persisted local Chat transcripts (cleared by user / Clear History).
+- `models\` — downloaded Qwen3-VL 2B GGUF + mmproj (~1.93 GB, only if local AI is chosen).
+- `vendor\` — downloaded SHA-256-verified `whisper-1.9.2` runtime + `ggml-base-q5_1.bin` (~60 MB) and `llama-server.exe`.
+- `connector\` — optional pinned `@openai/codex` binary.
+- `%USERPROFILE%\Videos\Notch-*.webm` — silent recordings from `record`.
+
+Screenshots, live audio buffers, and `Control` maps are **strictly ephemeral** in memory and never persisted to disk.
+
+---
+
+## Architectural Decision Records
+
+- [ADR-0001: Pure Python/PyQt6 Dynamic Island Instead of Electron](docs/adr/0001-python-pyqt6-dynamic-island.md)
+- [ADR-0002: Windows 11-First with Platform Driver Boundary](docs/adr/0002-windows-first-driver-boundary.md)
+- [ADR-0003: Native Python UIAutomation Worker and WinRT OCR](docs/adr/0003-native-uia-and-winrt-ocr.md)
+
+### Remaining Windows features implemented
+
+- Settings persist custom instructions, opt-in control-name sharing, slow action pacing, launch-at-login, listen-on-opening, interface/speech languages and automatic release checks. Switching provider clears Live consent and remote control-hint sharing. All four global shortcuts have recording fields with conflict checks.
+- First-run Setup includes provider/key configuration, connector sign-in, connection tests, downloads, microphone diagnostics and practice. Scrollable layouts and native font fallbacks support default and high-DPI rendering.
+- DeepSeek, Vercel AI Gateway and TrustedRouter use curated fixed endpoints and the shared HTTP tool protocol. OpenAI and gateway model discovery are available in More models. Provider readiness probes use a valid synthetic image.
+- Interface labels support English, Korean, Simplified Chinese and Traditional Chinese with English fallback. Local shortcut phrases cover the reference language catalog. Speech-language selection is passed to local Whisper. Reference translations retain the MIT notice in assets/Opensky-LICENSE.txt and packaged licenses/.
+- Verified fixed application paths cover Chrome, Edge, Firefox, Brave, VS Code and Office applications in addition to the system catalog. Screen recordings stream into standard silent WebM files and publish atomically.
+- NotchCLI emits NDJSON text updates and uses the isolated native Approval Sheet for risky actions. It opens no Dynamic Island. Ctrl+C cancels the task.
+- Windows builds produce Notch.exe, NotchCLI.exe, a portable ZIP and a per-user Inno Setup installer. Package checks reject user data, secrets and unexpected links. The packaged UIA worker runs through the console executable, initializes COM as MTA and supports a non-enumerating health check.
+- Updates check the fixed GitHub repository, validate stable versions and exact installer asset URLs, verify the published SHA-256 and optionally a pinned Authenticode identity, and install only after the user chooses Install. Publishing and signing are release operations outside this local build.
+- Windows CI runs offline regressions, builds both launchers and the installer, and uploads build artifacts without publishing a release.
+
+Live provider/model acceptance, microphone capture and interactive desktop acceptance remain pending the user's later checks. macOS/Linux drivers remain post-v1. Local AI model downloads remain excluded.
+
+Local helper servers are assigned to Windows kill-on-close jobs. A forced-parent-exit regression verifies that native helper processes are not orphaned. Audio processing uses a bounded worker queue so transcription does not block the native capture callback.
+
+Typed Chat requests dispatch on Return/Enter key release. Holding Enter cannot start or repeat a desktop Task, and the submission key is released before the executor checks for user takeover. Native line-edit commit signals remain available to Settings fields. Takeover and focus guards remain active.

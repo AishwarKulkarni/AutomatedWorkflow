@@ -1,56 +1,85 @@
-import logging
-import os
+"""Notch application entrypoint with single-instance lock, secret vault, and live agent."""
+
+from __future__ import annotations
+
 import sys
-from dotenv import load_dotenv
+
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication
+
+from core.agent import NotchAgent
+from core.secrets import SecretVault, take_provider_env
+from drivers.uia_worker import UiaWorkerClient
+from drivers.windows import WindowsDriver
 from ui.ui import Notch
 
-def _configure_logging() -> None:
-    raw_level = os.getenv("NOTCH_LOG_LEVEL", "DEBUG").strip().upper()
-    if raw_level in ("OFF", "NONE", "0", "FALSE"):
-        level = logging.CRITICAL + 1
-    else:
-        level = getattr(logging, raw_level, logging.DEBUG)
-
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-        force=True,
-    )
-
-    # Keep third-party libraries quiet unless root level is already stricter.
-    noisy_level = max(level, logging.WARNING)
-    for lib_name in (
-        "urllib3",
-        "httpcore",
-        "httpx",
-        "faster_whisper",
-        "ctranslate2",
-        "huggingface_hub",
-        "asyncio",
-        "websockets",
-        "PIL",
-        "numba",
-        "PyQt6",
-    ):
-        logging.getLogger(lib_name).setLevel(noisy_level)
-
-    if os.getenv("NOTCH_TIMING") == "1":
-        timing_logger = logging.getLogger("notch.timing")
-        if timing_logger.getEffectiveLevel() > logging.INFO:
-            timing_logger.setLevel(logging.INFO)
+_INSTANCE_NAME = "notch-desktop-agent-single-instance"
 
 
-def main():
-    load_dotenv()
-    _configure_logging()
-    logging.getLogger(__name__).info("Starting Notch Desktop Automation Assistant")
+def _acquire_single_instance(name: str = _INSTANCE_NAME) -> QLocalServer | None:
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    if socket.waitForConnected(150):
+        socket.disconnectFromServer()
+        return None
+    QLocalServer.removeServer(name)
+    server = QLocalServer()
+    if not server.listen(name):
+        return None
+    return server
 
+
+def main() -> None:
+    take_provider_env()
     app = QApplication(sys.argv)
-    notch = Notch()
+    app.setQuitOnLastWindowClosed(False)
+    server = _acquire_single_instance()
+    if server is None:
+        sys.exit(0)
+
+    vault = SecretVault()
+    uia_client = UiaWorkerClient()
+    driver = WindowsDriver(uia_client=uia_client)
+    notch = Notch(secret_vault=vault, enable_global_hotkeys=True, enable_tray=True)
+    agent = NotchAgent(notch, driver, vault=vault)
+
+    if not notch.preferences.get("onboarded"):
+        notch.switch_view("setup")
     notch.show()
-    sys.exit(app.exec())
+    if "--startup" not in sys.argv and notch.preferences.get("onboarded") and notch.preferences.get("auto_listen"):
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, agent.request_voice_start)
+    exit_code = app.exec()
+
+    agent.shutdown()
+    uia_client.stop()
+    server.close()
+    sys.exit(exit_code)
+
 
 if __name__ == "__main__":
-    main()
+    if "--uia-worker" in sys.argv:
+        from drivers.uia_worker import _worker_main
+        _worker_main()
+    elif "--self-check" in sys.argv:
+        import os
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        app = QApplication([])
+        from core.config import ConfigStore
+        from core.secrets import InMemorySecretBackend
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            from pathlib import Path
+            notch = Notch(config_store=ConfigStore(Path(folder)),
+                          secret_vault=SecretVault(InMemorySecretBackend()))
+            notch.show()
+            app.processEvents()
+            notch.close()
+        import av
+        from websockets.sync.client import connect
+        sys.exit(0)
+    elif "--headless" in sys.argv or sys.executable.lower().endswith("notchcli.exe"):
+        from core.headless import main as headless_main
+        sys.exit(headless_main(sys.argv[1:]))
+    else:
+        main()

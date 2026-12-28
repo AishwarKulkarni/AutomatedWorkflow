@@ -8,7 +8,7 @@ For an architectural breakdown and technology stack reference, see [CONTEXT.md](
 
 ## 1. Core Principles
 
-1. **Simple ReAct Jarvis Architecture:** Notch uses a single-model ReAct loop (`AgentManager`) with direct pure-Python tools (`DesktopAutomation`, `DesktopPerception`, `system_tools`) — no AutoHotkey IPC, no static app-guide gates, and no formal multi-step planner state machine.
+1. **Simple ReAct Jarvis Architecture:** Notch uses a single-model ReAct loop (`AgentManager`) with pure-Python Freefall-ported Windows automation (`DesktopEngine` in `src/automation/`, `system_tools`).
 2. **Guarded Action Safety:** `run_command` and `write_file` must always pause as `Guarded Action`s until explicitly approved by the user. GUI actions with external/destructive impact are confirmed conversationally.
 3. **TTS-Friendly Spoken Output:** LLM replies are spoken aloud by `edge-tts`. Keep agent prompts instructing plain spoken text with no markdown formatting (no asterisks, bullets, tables, or code fences).
 4. **UI Status Discipline:** In expanded mode, live status appears only inside the input textfield placeholder (with inline Approve/Cancel buttons during a `Guarded Action` pause). In collapsed mode, `PixelEyesWidget` expresses the active state (`idle`, `sleep`, `listen`, `think`, `scan`, `approval`, `done`, `error`) and speaking animation.
@@ -42,7 +42,7 @@ All LLM-callable tools and Notch capabilities must live in `src/capabilities/` s
 
 - **Python Version:** 3.10+ (tested on Python 3.13 on Windows).
 - **Threading Model:** Use PyQt6 `QThread` and `pyqtSignal` for any blocking or long-running work (LLM streaming, hotkeys, audio playback, STT inference) so the UI thread stays responsive at 60 FPS.
-- **Error Handling:** Network requests (`LLMClient`) and Win32/UIA automation (`DesktopAutomation`, `system_tools`) must return structured error dictionaries or raise typed errors handled gracefully without crashing the Qt application.
+- **Error Handling:** Network requests (`LLMClient`) and Win32/UIA automation (`DesktopEngine`, `system_tools`) must return structured error dictionaries or raise typed errors handled gracefully without crashing the Qt application.
 - **Pure-Python Windows Automation:** Use `uiautomation` for control discovery and Win32 `ctypes` (`SendInput`, `user32`, `dwmapi`) under Per-Monitor V2 DPI awareness for mouse/keyboard/window operations.
 
 ---

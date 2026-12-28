@@ -10,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 CONVERSATIONS_DIR = str(PROJECT_ROOT / "conversations")
 DEFAULT_MEMORY_PATH = str(PROJECT_ROOT / "conversations" / "Memory.md")
+DEFAULT_APP_NOTES_PATH = str(PROJECT_ROOT / "conversations" / "app-notes.json")
 
 # Shared speaker & messaging constants
 SPEAKER_USER = "YOU"

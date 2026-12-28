@@ -18,6 +18,7 @@ Notch prioritizes reliability, responsive voice interaction, and safe desktop au
 ## Later · Extensibility
 
 - Additional opt-in capability modules in `src/capabilities/` (always keeping destructive/mutating actions guarded).
+- Optional `Windows.Graphics.Capture` + D3D11 per-window capture backend for occluded background windows ([Ticket 0001](docs/tickets/0001-windows-graphics-capture-backend.md)).
 - Expanded design token syncing and visual screenshot coverage for `design/SCREENS.md`.
 
 ## How to help

@@ -30,7 +30,10 @@ CAPABILITY = Capability(
     tools=(
         CapabilityTool(
             name="list_windows",
-            description="List visible open application windows with their window handle (hwnd), title, process name, and active state.",
+            description=(
+                "List visible open application windows with hwnd, title, process name, PID, "
+                "process start_time (for safe identity pinning), and active state."
+            ),
             parameters={
                 "type": "object",
                 "properties": {},

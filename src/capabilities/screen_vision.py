@@ -21,6 +21,9 @@ def _handle_capture_screen(args: dict[str, Any], ctx: CapabilityContext) -> Tool
             "height": res.get("height"),
             "target": res.get("target"),
             "region": res.get("region"),
+            "changed": res.get("changed"),
+            "changed_rect": res.get("changed_rect"),
+            "masked_vaults": res.get("masked_vaults", 0),
             "note": "Screenshot image attached in the next user message.",
         }
         return ToolResult(payload=meta, image_b64=b64)

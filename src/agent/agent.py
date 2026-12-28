@@ -13,17 +13,17 @@ from typing import Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from agent.app_notes import AppNotes
 from agent.context import build_context_messages, preview_text
 from agent.llm_client import LLMClient, ProviderRateLimitError, ProviderRequestError
 from agent.memory_manager import extract_and_update_memory, get_memory_prompt
 from agent.prompts import build_system_prompt
 from agent.transcript import save_transcript as write_transcript_file
-from automation.desktop import DesktopAutomation
-from automation.perception import capture_screen
+from automation.engine import DesktopEngine, capture_screen
 from automation.system_tools import read_file, run_command, write_file
 from capabilities.base import CapabilityContext
 from capabilities.registry import CapabilityRegistry, get_default_registry
-from config import DEFAULT_COMPLETION_TEXT, DEFAULT_MEMORY_PATH
+from config import DEFAULT_APP_NOTES_PATH, DEFAULT_COMPLETION_TEXT, DEFAULT_MEMORY_PATH
 
 logger = logging.getLogger(__name__)
 timing = logging.getLogger("notch.timing")
@@ -77,9 +77,10 @@ class AgentManager(QThread):
 
     def __init__(
         self,
-        desktop: DesktopAutomation | None = None,
+        desktop: DesktopEngine | None = None,
         max_context_turns: int | None = None,
         memory_path: str | None = None,
+        app_notes_path: str | None = None,
         client: LLMClient | None = None,
         perception_fn: Any = None,
         system_tools: dict[str, Any] | None = None,
@@ -89,12 +90,18 @@ class AgentManager(QThread):
         self._state_lock = threading.RLock()
         self.max_context_turns = self._resolve_max_context_turns(max_context_turns)
         self.memory_path = memory_path or DEFAULT_MEMORY_PATH
+        self.app_notes_path = app_notes_path or DEFAULT_APP_NOTES_PATH
         self.history: list[dict] = []
         self.session_history: list[dict] = []
         self._is_cancelled = False
         self.client = client if client is not None else LLMClient()
-        self.desktop = desktop if desktop is not None else DesktopAutomation()
-        self._capture_screen = perception_fn if perception_fn is not None else capture_screen
+        self.desktop = desktop if desktop is not None else DesktopEngine()
+        if perception_fn is not None:
+            self._capture_screen = perception_fn
+        elif hasattr(self.desktop, "capture_screen") and isinstance(self.desktop, DesktopEngine):
+            self._capture_screen = self.desktop.capture_screen
+        else:
+            self._capture_screen = capture_screen
         self._system_tools = system_tools or {
             "read_file": read_file,
             "write_file": write_file,
@@ -117,6 +124,16 @@ class AgentManager(QThread):
     @is_cancelled.setter
     def is_cancelled(self, value: bool) -> None:
         self._is_cancelled = bool(value)
+
+    def emergency_stop(self, reason: str = "Esc pressed twice") -> None:
+        """Immediately halt the active turn and release any held Drive keys/buttons."""
+        self._is_cancelled = True
+        if isinstance(self.desktop, DesktopEngine):
+            try:
+                self.desktop.release_all()
+            except Exception:
+                pass
+        self.status_updated.emit(f"Stopped ({reason})", "Stopped")
 
     def has_pending_approval(self) -> bool:
         with self._state_lock:
@@ -375,8 +392,39 @@ class AgentManager(QThread):
         if self._handle_pending_approval():
             return
 
+        try:
+            self._run_loop()
+        finally:
+            if isinstance(self.desktop, DesktopEngine):
+                try:
+                    self.desktop.release_all()
+                except Exception:
+                    pass
+
+    def _active_app_notes_prompt(self) -> str:
+        """Load sanitized per-app notes for the currently active foreground window only."""
+        try:
+            res = self.desktop.list_windows()
+            if not isinstance(res, dict) or not res.get("success"):
+                return ""
+            active = next((w for w in res.get("windows", []) if isinstance(w, dict) and w.get("active")), None)
+            if not active:
+                return ""
+            proc = str(active.get("process") or "").strip()
+            if not proc:
+                return ""
+            return AppNotes(self.app_notes_path).format_prompt_for_app(proc, windows=True)
+        except Exception:
+            return ""
+
+    def _run_loop(self) -> None:
         memory_prompt = get_memory_prompt(self.memory_path)
-        system_content = build_system_prompt(self.registry, memory_prompt=memory_prompt)
+        app_notes_prompt = self._active_app_notes_prompt()
+        system_content = build_system_prompt(
+            self.registry,
+            memory_prompt=memory_prompt,
+            app_notes_prompt=app_notes_prompt,
+        )
         active_tools = self.registry.get_tool_schemas()
 
         actions_executed = False

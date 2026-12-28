@@ -45,16 +45,18 @@ Or run it directly from your virtual environment:
 | Collapse expanded panel | `Escape` |
 | Interrupt TTS or cancel current turn | Say `"stop"`, `"cancel"`, `"never mind"`, `"abort"`, or `"notch stop"` |
 | Approve / Cancel a `Guarded Action` | Click **Approve** / **Cancel**, or say/type `"yes"` / `"no"` |
+| Emergency kill switch (stop automation) | Press `Escape` twice within `1s` (halts turn and releases held keys/buttons) |
 
 ## How it works
 
-Notch uses a single-model ReAct loop (`AgentManager`) with pure-Python desktop tools and no AutoHotkey dependency:
+Notch uses a single-model ReAct loop (`AgentManager`) with pure-Python Windows automation patterns ported from `walidboulanouar/freefall` (`src/automation/`):
 
 1. **Voice or text input:** `VoiceTranscriber` captures 16 kHz audio via `sounddevice`, cancels Notch's own TTS speaker output via WebRTC AEC3 (`pywebrtc-audio`), segments speech with Silero VAD, and transcribes locally via `faster-whisper`.
 2. **Direct ReAct loop:** `AgentManager` streams OpenAI-compatible `/chat/completions` responses via `LLMClient` with up to 16 tool calls per `Turn`.
-3. **Guarded Action safety:** `write_file` and `run_command` always pause for explicit user approval before executing.
-4. **Spoken replies:** Assistant replies are plain text (no markdown) spoken aloud through `edge-tts` and decoded via `PyAV`.
-5. **Session Memory:** Durable facts and preferences are distilled into `conversations/Memory.md` on New Chat or exit and loaded into future sessions.
+3. **Numbered UIA + Dual-Mode Input:** Inspects controls as numbered `#N` element tables (password fields masked, dialog context included), acts pattern-first via UIA or non-intrusive `PostMessageW` (with delivery readback), and uses tagged (`OUR_TAG`), 15 ms-paced `SendInput` for shortcuts/raw input.
+4. **Safety & Privacy:** `write_file` and `run_command` pause as `Guarded Action`s; password-manager windows are blacked out pre/post-grab; `Esc × 2` stops automation immediately.
+5. **Spoken replies:** Assistant replies are plain text (no markdown) spoken aloud through `edge-tts` and decoded via `PyAV`.
+6. **Session Memory & App Notes:** Durable facts are distilled into `conversations/Memory.md` on New Chat or exit, and short per-app instructions live in `conversations/app-notes.json` (injected only when that app is active).
 
 See [CONTEXT.md](CONTEXT.md) for the full architecture diagram and [PRODUCT.md](PRODUCT.md) for feature rules.
 
@@ -70,14 +72,15 @@ Configure keys and optional default models in `src/.env` or switch providers ins
 
 ## Built-in tools
 
-Notch exposes 13 plug-and-play tools discovered automatically from `src/capabilities/`:
+Notch exposes 17 plug-and-play tools discovered automatically from `src/capabilities/`:
 
 | Capability | Tools | Guarded |
 | --- | --- | --- |
 | `app_launcher.py` | `open_app` | No |
+| `app_notes.py` | `app_notes` | No |
 | `web_browser.py` | `open_url` | No |
 | `window_management.py` | `list_windows`, `focus_window` | No |
-| `ui_interaction.py` | `list_ui_elements`, `click`, `type_text`, `press_keys` | No |
+| `ui_interaction.py` | `list_ui_elements`, `act_element`, `click`, `scroll`, `drag`, `type_text`, `press_keys` | No |
 | `screen_vision.py` | `capture_screen` | No |
 | `clipboard.py` | `clipboard` | No |
 | `filesystem.py` | `read_file`, `write_file` | `write_file` |
@@ -104,11 +107,12 @@ See [docs/cli.md](docs/cli.md) for packaging details (`dist/Notch/Notch.exe`, `d
 | [design/COMPONENTS.md](design/COMPONENTS.md) | Component catalog across atoms, molecules, organisms, and templates |
 | [design/FLOWS.md](design/FLOWS.md) | End-to-end user flows and failure/cancel paths |
 | [design/SCREENS.md](design/SCREENS.md) | Every UI screen and collapsed/expanded state |
-| [docs/commands.md](docs/commands.md) | Hotkeys, stop phrases, and all 13 tool references |
+| [docs/commands.md](docs/commands.md) | Hotkeys, stop phrases, and all 17 tool references |
 | [docs/providers.md](docs/providers.md) | Groq, OpenRouter, and Gemini API configuration |
-| [docs/local.md](docs/local.md) | Local voice (Whisper/VAD/AEC3), pure-Python automation, and capabilities |
+| [docs/local.md](docs/local.md) | Local voice (Whisper/VAD/AEC3), Freefall-ported Windows automation, and storage |
 | [docs/cli.md](docs/cli.md) | Running, testing, and Windows packaging notes |
-| [docs/adr/](docs/adr/) | Architecture Decision Records |
+| [docs/research/freefall-windows-automation.md](docs/research/freefall-windows-automation.md) | Research notes for Freefall Windows automation patterns |
+| [docs/tickets/0001-windows-graphics-capture-backend.md](docs/tickets/0001-windows-graphics-capture-backend.md) | Backlog ticket for optional `Windows.Graphics.Capture` backend |
 | [CONTEXT.md](CONTEXT.md) | Architecture breakdown and directory map |
 | [GLOSSARY.md](GLOSSARY.md) | Canonical domain terms (`Turn`, `Guarded Action`, `Session Memory`) |
 | [AGENTS.md](AGENTS.md) | Developer and AI agent rules |

@@ -15,3 +15,7 @@ _Avoid_: Gated action, plan step
 **Session Memory**:
 Durable user facts and preferences distilled from completed chats and persisted in `conversations/Memory.md` across conversations.
 _Avoid_: Context window, chat log
+
+**App Notes**:
+Short, bounded plain-text instructions scoped to a single Windows application and stored in `conversations/app-notes.json`. Injected only when that app is active, and never allowed to override safety confirmations.
+_Avoid_: Global prompt rules, app guide gate

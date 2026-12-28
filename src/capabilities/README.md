@@ -7,10 +7,11 @@ Each module in `src/capabilities/` represents an independent, plug-and-play capa
 | Module | Capability | Tools | Guarded |
 |---|---|---|---|
 | `app_launcher.py` | Launch or focus Windows apps | `open_app` | No |
+| `app_notes.py` | Freefall-style per-app notes (`conversations/app-notes.json`) | `app_notes` | No |
 | `web_browser.py` | Open URLs & browser searches | `open_url` | No |
-| `window_management.py` | List & focus desktop windows | `list_windows`, `focus_window` | No |
-| `ui_interaction.py` | UIA control inspection, click, type, keys | `list_ui_elements`, `click`, `type_text`, `press_keys` | No |
-| `screen_vision.py` | On-demand JPEG screenshots | `capture_screen` | No |
+| `window_management.py` | List & focus desktop windows (`pid`, `start_time`, Store attribution) | `list_windows`, `focus_window` | No |
+| `ui_interaction.py` | Numbered UIA `#N` elements, pattern-first act, background/paced Drive input | `list_ui_elements`, `act_element`, `click`, `scroll`, `drag`, `type_text`, `press_keys` | No |
+| `screen_vision.py` | On-demand JPEG screenshots with vault blackout & `ChangeGate` | `capture_screen` | No |
 | `clipboard.py` | Windows clipboard get/set | `clipboard` | No |
 | `filesystem.py` | Read & write local files | `read_file`, `write_file` | `write_file` |
 | `shell.py` | Run PowerShell commands | `run_command` | `run_command` |

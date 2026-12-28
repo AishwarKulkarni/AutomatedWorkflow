@@ -14,15 +14,23 @@ Even though LLM reasoning uses your configured cloud provider (Groq, OpenRouter,
 
 ## Pure-Python Windows automation (`src/automation/`)
 
-No AutoHotkey daemon is required. Everything executes in-process under Per-Monitor V2 DPI awareness:
+Everything executes in-process under Per-Monitor V2 DPI awareness using patterns ported from `walidboulanouar/freefall` (see [research/freefall-windows-automation.md](research/freefall-windows-automation.md)):
 
-- `desktop.py` (`DesktopAutomation`) — UI Automation (`uiautomation`) control discovery and Win32 `ctypes` / `SendInput` mouse, keyboard, and window operations.
+- `engine.py` (`DesktopEngine`) — Unified facade combining all Freefall-ported Windows drivers.
+- `win32.py` — `(pid, creation_FILETIME)` process identity, Store/UWP `CoreWindow` attribution, Explorer shell filtering, DWM bounds, display enumeration, `OUR_TAG`, and password-manager occlusion math.
+- `safety.py` — `KillSwitch` (`Esc` × 2 within 1.0 s), `InputArbiter` user takeover, listen-only `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `InputMonitor`, and `acting_lock` (`msvcrt.locking`).
+- `elements.py` — Numbered `#N` `ElementTable`, bounded walk (`3000`/`60000`/`40`), offscreen view narrowing, dialog context, `Cf` normalization, password masking, `±1 px` `stale_target` re-location, and pattern-first `plan_uia_act`.
+- `uia_driver.py` (`WinUiaDriver`) — `IUIAutomation2` 2 s timeouts, single `TreeScope_Subtree` cache request, pattern execution (`Invoke`/`Toggle`/`Select`/`Expand`/`Value`/`LegacyIAccessible`/`Focus`).
+- `input_bg.py` (`BackgroundInput`) — Non-intrusive `PostMessageW` mouse/wheel/keys/chars, child-editor lookup (`RealGetWindowClassW`, `RichEditD2DPT`), `ES_PASSWORD`/UIA fail-closed checks, and `verify_typed` delivery readback.
+- `input_drive.py` (`DriveInput`) — Tagged `SendInput` (`OUR_TAG`), 1-char / 15 ms paced Unicode typing, `VkKeyScanExW` layout lookup, modifier guard, held key/button cleanup, `TypingWatch`, `scroll`, and `drag`.
+- `capture.py` (`ScreenCapture`) — Pre/post-grab password-manager blackout, long-edge fit, and 3-stage `ChangeGate` (byte diff → 96×60 thumbnail → 4×4 cell ignoring caret blink).
+- `clipboard.py` — Standalone Windows clipboard get/set helpers.
 - `app_locator.py` (`AppLocator`) — Resolves executables, UWP apps, and Start Menu entries (`Get-StartApps`).
-- `perception.py` (`DesktopPerception`) — On-demand compressed JPEG screenshots (`1280px` max) via `Pillow`.
 - `system_tools.py` — Local `read_file`, guarded `write_file`, and guarded PowerShell `run_command`.
 
 ## Local storage
 
 - `conversations/chat_*.md` — Auto-saved Markdown transcripts.
 - `conversations/Memory.md` — `Session Memory` distilled across conversations.
+- `conversations/app-notes.json` — Per-app notes (`AppNotes`, locked with `msvcrt.locking`).
 - `QSettings` — Persisted UI/provider preferences.

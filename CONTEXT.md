@@ -4,7 +4,7 @@
 
 **Notch** is a Python-based Jarvis-style desktop AI assistant featuring a floating, dynamic-island-style borderless UI built with PyQt6. It runs continuously in the background and can be summoned using global hotkeys (`Ctrl+Space` to toggle the UI, and `` ` `` to toggle continuous hands-free voice listening ON/OFF).
 
-Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` with Silero VAD and WebRTC AEC3 speaker echo cancellation via `pywebrtc-audio`, and Text-to-Speech via `edge-tts` decoded via `PyAV` and played through `sounddevice`) with a single-model ReAct conversational agent powered by Groq, OpenRouter, or the Gemini API. For desktop, browser, and OS tasks, Notch uses a pure-Python Windows automation layer (`uiautomation`, Win32 `ctypes`/`SendInput`, `Pillow` screenshots, and guarded PowerShell/file tools) with no static app catalog or AutoHotkey dependency.
+Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` with Silero VAD and WebRTC AEC3 speaker echo cancellation via `pywebrtc-audio`, and Text-to-Speech via `edge-tts` decoded via `PyAV` and played through `sounddevice`) with a single-model ReAct conversational agent powered by Groq, OpenRouter, or the Gemini API. For desktop, browser, and OS tasks, Notch uses a pure-Python Windows automation layer (`src/automation/`, porting `walidboulanouar/freefall` patterns: `DesktopEngine`, numbered `#N` UIA element tables, dual Background/Drive input, `Esc` × 2 kill switch, password-manager blackout, `ChangeGate`, and guarded PowerShell/file tools).
 
 ---
 
@@ -59,7 +59,7 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 - `requirements.txt`: `PyQt6`, `requests`, `python-dotenv`, `keyboard`, `pytest`, `faster-whisper`, `sounddevice`, `numpy`, `scipy`, `edge-tts`, `Pillow`, `pywebrtc-audio`, `uiautomation`.
 - `README.md`, `PRODUCT.md`, `DESIGN.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ROADMAP.md`, `GOVERNANCE.md`, `CLAUDE.md`, `GEMINI.md`: Project, product, design, contributor, security, roadmap, and governance docs (plus agent instruction shims).
 - `design/`: Atomic Design documentation (`COMPONENTS.md`, `FLOWS.md`, `SCREENS.md`, `tokens.json`).
-- `docs/`: Guides (`commands.md`, `providers.md`, `local.md`, `cli.md`) and Architecture Decision Records in `docs/adr/` (`0001-open-react-jarvis-over-gated-planner.md`, `0002-pure-python-desktop-and-real-browser-automation.md`).
+- `docs/`: Guides (`commands.md`, `providers.md`, `local.md`, `cli.md`), research notes (`research/freefall-windows-automation.md`), and local backlog tickets (`tickets/`).
 - `.github/`: Copilot instructions, PR template, and issue templates (`bug.yml`, `proposal.yml`, `config.yml`).
 - `GLOSSARY.md`: Core domain vocabulary (`Turn`, `Guarded Action`, `Session Memory`).
 - `conversations/`: Auto-saved chat transcripts (`chat_*.md`) and `Memory.md`.
@@ -77,7 +77,7 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 - `capabilities/` (**Plug-and-Play Capabilities**):
   - `base.py` (`Capability`, `CapabilityTool`, `CapabilityContext`, `ToolResult`): Core capability and tool abstractions.
   - `registry.py` (`CapabilityRegistry`, `get_default_registry`, `reset_default_registry`): Auto-discovers capability modules in `src/capabilities/`, exports OpenAI schemas, formats tool status, checks `Guarded Action` metadata, and dispatches execution. Supports disabling via `enabled=False` or `NOTCH_DISABLED_CAPABILITIES`.
-  - Built-in capability modules: `app_launcher.py` (`open_app`), `web_browser.py` (`open_url`), `window_management.py` (`list_windows`, `focus_window`), `ui_interaction.py` (`list_ui_elements`, `click`, `type_text`, `press_keys`), `screen_vision.py` (`capture_screen`), `clipboard.py` (`clipboard`), `filesystem.py` (`read_file`, `write_file`), `shell.py` (`run_command`).
+  - Built-in capability modules: `app_launcher.py` (`open_app`), `app_notes.py` (`app_notes`), `web_browser.py` (`open_url`), `window_management.py` (`list_windows`, `focus_window`), `ui_interaction.py` (`list_ui_elements`, `act_element`, `click`, `scroll`, `drag`, `type_text`, `press_keys`), `screen_vision.py` (`capture_screen`), `clipboard.py` (`clipboard`), `filesystem.py` (`read_file`, `write_file`), `shell.py` (`run_command`).
   - `README.md`: Guide for adding, removing, or disabling capabilities.
 - `agent/`:
   - `agent.py` (`AgentManager`): `QThread` running the ReAct tool loop, `Guarded Action` pause/resume, and ephemeral multimodal screenshot attachment via `CapabilityRegistry`.
@@ -88,29 +88,41 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
   - `llm_client.py` (`LLMClient`): Streaming and synchronous OpenAI-compatible API client with 429 retry and error boundaries.
   - `providers.py`: Provider configs for Groq, OpenRouter, and Gemini API.
   - `memory_manager.py`: Persistent `Session Memory` (`Memory.md`) loader and distiller.
-- `automation/`:
-  - `desktop.py` (`DesktopAutomation`): Pure-Python Win32 `SendInput` + `uiautomation` driver (`list_windows`, `focus_window`, `open_app`, `open_url`, `list_ui_elements`, `click`, `type_text`, `press_keys`, `clipboard`).
+  - `app_notes.py` (`AppNotes`): Freefall-ported Windows-safe per-app notes store (`conversations/app-notes.json`).
+- `automation/` (**Freefall-Ported Windows Automation**):
+  - `engine.py` (`DesktopEngine`): Unified facade combining all Freefall-ported Windows drivers.
+  - `win32.py`: `OUR_TAG`, Per-Monitor V2 DPI awareness, `(pid, creation_FILETIME)` identity, Store `CoreWindow` attribution, Explorer shell filtering, DWM bounds, display enumeration, and password-manager occlusion math.
+  - `safety.py`: `KillSwitch` (`Esc` × 2 in 1.0 s), `InputArbiter` user takeover, listen-only `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `InputMonitor`, and `acting_lock` (`msvcrt.locking`).
+  - `elements.py`: Numbered `#N` `ElementTable`, bounded walk (`3000`/`60000`/`40`), offscreen view narrowing, dialog context, `Cf` normalization, password masking, `±1 px` `stale_target` re-location, and pattern-first `plan_uia_act`.
+  - `uia_driver.py` (`WinUiaDriver`): `IUIAutomation2` 2 s timeouts, single `TreeScope_Subtree` cache request, pattern execution (`Invoke`/`Toggle`/`Select`/`Expand`/`Value`/`LegacyIAccessible`/`Focus`).
+  - `input_bg.py` (`BackgroundInput`): Non-intrusive `PostMessageW` mouse/wheel/keys/chars, child-editor resolution (`RealGetWindowClassW`, `RichEditD2DPT`), `ES_PASSWORD`/UIA fail-closed checks, and `verify_typed` readback.
+  - `input_drive.py` (`DriveInput`): Tagged `SendInput` (`OUR_TAG`), 1-char / 15 ms paced typing, `VkKeyScanExW` layout lookup, modifier guard, held key/button cleanup, `TypingWatch`, `scroll`, and `drag`.
+  - `capture.py` (`ScreenCapture`): Pre/post-grab password-manager blackout, long-edge fit, and 3-stage `ChangeGate`.
+  - `clipboard.py`: Standalone Windows clipboard get/set helpers.
   - `app_locator.py` (`AppLocator`): Dynamic executable, UWP, and Start Menu (`Get-StartApps`) app resolution.
-  - `perception.py` (`DesktopPerception`, `capture_screen`): On-demand window/region/full-screen compressed JPEG capture.
   - `system_tools.py`: `read_file`, `write_file` (guarded), and `run_command` (guarded PowerShell).
 - `voice/`: `audio_utils.py`, `transcriber.py`, `tts.py`.
 - `utils/utils.py`: `HotkeyThread` and Win32 focus helper.
 
 ---
 
-## LLM Tools Reference (13 Tools)
+## LLM Tools Reference (17 Tools)
 
 | Tool | Purpose | Guarded |
 |---|---|---|
 | `open_app` | Launch or focus any Windows app by name or executable | No |
+| `app_notes` | Manage per-app notes (`conversations/app-notes.json`) scoped to the active app | No |
 | `open_url` | Open an `http://`/`https://` URL or web search in the default browser | No |
-| `list_windows` | List visible open windows (`hwnd`, `title`, `process`, `active`) | No |
+| `list_windows` | List visible open windows (`hwnd`, `title`, `process`, `pid`, `start_time`, `active`) | No |
 | `focus_window` | Focus a window by title, process, app name, or `hwnd` | No |
-| `list_ui_elements` | Inspect visible UIA controls and center coordinates | No |
-| `click` | Click a UI control by label or `(x, y)` coordinates | No |
-| `type_text` | Type text (or paste long/multiline text) into a window | No |
-| `press_keys` | Send readable shortcuts (`ctrl+s`, `ctrl+l`, `alt+tab`, `enter`) | No |
-| `capture_screen` | Capture an on-demand JPEG screenshot for vision inspection | No |
+| `list_ui_elements` | Inspect numbered UIA controls (`#id role "name" @cx,cy`, masked passwords, dialog context) | No |
+| `act_element` | Act on `#id` via UIA patterns (`Invoke`/`Toggle`/`Select`/`Expand`/`Value`/`LegacyIAccessible`) | No |
+| `click` | Click a UI control by `element_id`, label (pattern-first), or `(x, y)` coordinates | No |
+| `scroll` | Scroll vertically/horizontally (`background` `PostMessageW` or `drive` `SendInput`) | No |
+| `drag` | Drag smoothly from `(x1, y1)` to `(x2, y2)` with held-button cleanup | No |
+| `type_text` | Type via Background `PostMessageW` (with UIA readback) or paced Drive `SendInput` (1 char / 15 ms) | No |
+| `press_keys` | Send readable shortcuts (`ctrl+s`, `ctrl+l`, `alt+tab`, `enter`); modifiers require Drive mode | No |
+| `capture_screen` | Capture an on-demand JPEG screenshot with password-manager blackout and `ChangeGate` | No |
 | `clipboard` | Get or set plain text on the Windows clipboard | No |
 | `read_file` | Read line-numbered text from a local file | No |
 | `write_file` | Write or append text to a local file | **Yes** |

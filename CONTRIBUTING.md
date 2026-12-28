@@ -35,9 +35,9 @@ New here? Start with [PRODUCT.md](PRODUCT.md) and [CONTEXT.md](CONTEXT.md).
 | LLM streaming & retries | [src/agent/llm_client.py](src/agent/llm_client.py) |
 | Providers & models | [src/agent/providers.py](src/agent/providers.py) |
 | Prompts & persona | [src/agent/prompts.py](src/agent/prompts.py) |
-| Session Memory & transcripts | [src/agent/memory_manager.py](src/agent/memory_manager.py), [src/agent/transcript.py](src/agent/transcript.py) |
+| Session Memory, App Notes & transcripts | [src/agent/memory_manager.py](src/agent/memory_manager.py), [src/agent/app_notes.py](src/agent/app_notes.py), [src/agent/transcript.py](src/agent/transcript.py) |
 | Plug-and-play capabilities | [src/capabilities/](src/capabilities/) (see [README](src/capabilities/README.md)) |
-| Pure-Python Windows automation | [src/automation/desktop.py](src/automation/desktop.py), [app_locator.py](src/automation/app_locator.py), [perception.py](src/automation/perception.py), [system_tools.py](src/automation/system_tools.py) |
+| Freefall-ported Windows automation | [src/automation/engine.py](src/automation/engine.py), `win32.py`, `safety.py`, `elements.py`, `uia_driver.py`, `input_bg.py`, `input_drive.py`, `capture.py`, `clipboard.py`, `app_locator.py`, `system_tools.py` |
 | Voice STT / TTS / audio | [src/voice/transcriber.py](src/voice/transcriber.py), [tts.py](src/voice/tts.py), [audio_utils.py](src/voice/audio_utils.py) |
 | Atomic Design UI | [src/ui/tokens.py](src/ui/tokens.py), `atoms/`, `molecules/`, `organisms/`, `templates/`, `ui.py` |
 | Design rules & flows | [DESIGN.md](DESIGN.md), [design/COMPONENTS.md](design/COMPONENTS.md), [design/FLOWS.md](design/FLOWS.md) |

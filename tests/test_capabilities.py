@@ -20,6 +20,7 @@ def test_default_registry_discovers_all_builtin_capabilities():
     cap_names = {cap.name for cap in registry.list_capabilities()}
     assert cap_names == {
         "app_launcher",
+        "app_notes",
         "web_browser",
         "window_management",
         "ui_interaction",
@@ -32,11 +33,15 @@ def test_default_registry_discovers_all_builtin_capabilities():
     tool_names = {schema["function"]["name"] for schema in registry.get_tool_schemas()}
     assert tool_names == {
         "open_app",
+        "app_notes",
         "open_url",
         "list_windows",
         "focus_window",
         "list_ui_elements",
+        "act_element",
         "click",
+        "scroll",
+        "drag",
         "type_text",
         "press_keys",
         "capture_screen",

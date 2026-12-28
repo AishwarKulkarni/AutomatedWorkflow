@@ -1,8 +1,7 @@
 from unittest.mock import MagicMock
 
 from automation.app_locator import AppLocator
-from automation.desktop import DesktopAutomation
-from automation.perception import capture_screen
+from automation.engine import DesktopEngine, capture_screen
 from automation.system_tools import read_file, run_command, write_file
 from config import normalize_region, parse_region_crop
 
@@ -22,10 +21,10 @@ def test_app_locator_finds_known_aliases():
 
 
 def test_open_url_validates_scheme_and_opens_browser(monkeypatch):
-    desktop = DesktopAutomation()
+    desktop = DesktopEngine()
     opened = []
-    monkeypatch.setattr("automation.desktop.webbrowser.open", lambda url, new=2: opened.append(url) or True)
-    monkeypatch.setattr("automation.desktop.time.sleep", lambda _s: None)
+    monkeypatch.setattr("automation.engine.webbrowser.open", lambda url, new=2: opened.append(url) or True)
+    monkeypatch.setattr("automation.engine.time.sleep", lambda _s: None)
 
     bad = desktop.open_url("file:///C:/Windows/System32/calc.exe")
     assert bad["success"] is False
@@ -40,7 +39,7 @@ def test_open_url_validates_scheme_and_opens_browser(monkeypatch):
 
 
 def test_press_keys_rejects_unknown_key():
-    desktop = DesktopAutomation()
+    desktop = DesktopEngine()
     res = desktop.press_keys("ctrl+notakey")
     assert res["success"] is False
     assert "unsupported key" in res["error"].lower()

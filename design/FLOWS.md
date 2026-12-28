@@ -58,5 +58,6 @@ flowchart TD
 ## 6. Error and recovery
 
 - **Network / HTTP 429 error:** `LLMClient` performs bounded retries before returning a structured error message displayed cleanly in chat without crashing Qt.
-- **Automation / Win32 error:** `DesktopAutomation` and `system_tools` return structured error dictionaries so the LLM can explain the issue or try another step.
+- **Automation / Win32 error:** `DesktopEngine` and `system_tools` return structured error dictionaries so the LLM can explain the issue or try another step.
+- **Emergency stop (`Esc` × 2):** Pressing `Escape` twice within `1s` triggers `KillSwitch`, cancels the active turn, and releases any held Drive keys or mouse buttons.
 - **TTS barge-in:** Speaking over Notch for at least `VOICE_BARGE_IN_MS` (`300ms`) interrupts playback automatically.

@@ -11,6 +11,8 @@ from PyQt6.QtWidgets import QApplication
 from agent.agent import AgentManager
 from agent.llm_client import LLMClient
 from agent.providers import PROVIDERS
+from automation.engine import DesktopEngine
+from automation.safety import InputMonitor
 from ui.atoms import EyeExpression, WaveWidget
 from ui.templates import NotchShell
 from ui.tokens import (
@@ -112,6 +114,17 @@ class Notch(NotchShell):
         self.hotkeys.toggle.connect(self.toggle)
         self.hotkeys.toggle_voice.connect(self.toggle_mic)
         self.hotkeys.start()
+
+        self.input_monitor = InputMonitor(
+            on_kill=lambda reason: self.agent.emergency_stop(reason),
+            is_busy_fn=lambda: self.agent.isRunning(),
+        )
+        if isinstance(self.agent.desktop, DesktopEngine):
+            self.agent.desktop.attach_monitor(self.input_monitor)
+        try:
+            self.input_monitor.start()
+        except Exception as exc:
+            logger.debug("Input monitor hook not started: %s", exc)
 
         app = QApplication.instance()
         if isinstance(app, QApplication):
@@ -424,6 +437,8 @@ class Notch(NotchShell):
         self.tts.shutdown()
         self.hotkeys.stop()
         self.hotkeys.wait(1000)
+        if hasattr(self, "input_monitor"):
+            self.input_monitor.stop()
         if self.agent.isRunning():
             self.agent.wait(1500)
         self.save_conversation()

@@ -24,7 +24,7 @@ Notch is a floating, dynamic-island-style desktop AI assistant for Windows built
 **Core promises**
 
 1. **You stay in charge.** `run_command` and `write_file` always pause as a `Guarded Action` until you explicitly approve them. Stop phrases cancel speech or work locally.
-2. **Simple, direct architecture.** One ReAct loop with pure-Python Win32/UIA tools — no AutoHotkey IPC daemon, no static app-guide gates, and no formal planner state machine.
+2. **Simple, direct architecture.** One ReAct loop with pure-Python Freefall-ported Win32/UIA tools and single-process execution.
 3. **Voice-first and non-intrusive.** Speech-to-Text runs locally via `faster-whisper` with echo cancellation, and replies stay concise and TTS-friendly.
 4. **Plug-and-play extensibility.** Tools are auto-discovered from `src/capabilities/` without editing the agent loop.
 
@@ -40,7 +40,7 @@ Related documents:
 - Step-by-step flows: [design/FLOWS.md](design/FLOWS.md)
 - Privacy and safety: [SECURITY.md](SECURITY.md)
 - Priorities: [ROADMAP.md](ROADMAP.md)
-- Architecture decisions: [docs/adr/](docs/adr/)
+- Automation research: [docs/research/freefall-windows-automation.md](docs/research/freefall-windows-automation.md)
 
 ## Feature matrix
 
@@ -52,11 +52,13 @@ Related documents:
 | Spoken TTS replies (`edge-tts` + `PyAV`) | ✅ | Plain-text spoken output, no markdown |
 | Single-model ReAct loop | ✅ | Up to `16` tool calls per `Turn`, `6`-turn sliding window |
 | `Guarded Action` approvals | ✅ | Inline Approve/Cancel buttons or spoken/typed yes/no |
-| Pure-Python Windows automation | ✅ | `uiautomation`, Win32 `SendInput`, `AppLocator` |
-| On-demand screen vision (`capture_screen`) | ✅ | Compressed JPEG (`1280px` max) attached ephemerally |
+| Pure-Python Windows automation | ✅ | Freefall-ported `DesktopEngine` (`win32`, `safety`, `elements`, `uia_driver`, `input_bg`, `input_drive`, `capture`, `clipboard`) |
+| Emergency kill switch (`Esc` × 2) | ✅ | Listen-only `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hook ignoring `OUR_TAG` |
+| On-demand screen vision (`capture_screen`) | ✅ | Compressed JPEG (`1280px` max) with password-manager blackout & `ChangeGate` |
 | Real browser navigation (`open_url`) | ✅ | Opens URLs/searches in the user's default browser |
-| Plug-and-play capabilities | ✅ | Auto-discovered from `src/capabilities/` |
+| Plug-and-play capabilities | ✅ | 17 tools auto-discovered from `src/capabilities/` |
 | `Session Memory` (`conversations/Memory.md`) | ✅ | Distilled on New Chat or exit |
+| `App Notes` (`conversations/app-notes.json`) | ✅ | Bounded, Windows-safe per-app instructions injected only when app is active |
 | Multi-provider LLM streaming | ✅ | Groq, OpenRouter, Gemini API |
 
 ## What happens during a Turn
@@ -137,17 +139,25 @@ The UI strictly follows Atomic Design (`tokens.py`, `atoms/`, `molecules/`, `org
 
 ## Desktop and browser automation
 
-Low-level OS drivers live in `src/automation/`:
-- `desktop.py` (`DesktopAutomation`) handles windows, apps, URLs, UIA controls, clicks, typing, shortcuts, and clipboard via pure-Python `uiautomation` and Win32 `SendInput`.
-- `app_locator.py` (`AppLocator`) resolves executables, UWP apps, and Start Menu entries (`Get-StartApps`).
-- `perception.py` (`DesktopPerception`) captures on-demand JPEG screenshots (`1280px` max).
-- `system_tools.py` implements `read_file`, `write_file`, and `run_command`.
+## Desktop and browser automation
+
+Low-level OS drivers live in `src/automation/` (ported from `walidboulanouar/freefall` patterns into pure Python):
+- `engine.py` (`DesktopEngine`) — Unified facade exposing window management, numbered `#N` element inspection/acting, click/scroll/drag, background/paced typing, shortcuts, capture, and clipboard.
+- `win32.py` — `OUR_TAG`, Per-Monitor V2 DPI awareness, `(pid, creation_FILETIME)` identity, Store/UWP `CoreWindow` attribution, Explorer shell filtering, DWM bounds, display enumeration, and password-manager occlusion math.
+- `safety.py` — `KillSwitch` (`Esc` × 2 in 1.0 s), `InputArbiter`, listen-only `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `InputMonitor`, and `acting_lock`.
+- `elements.py` & `uia_driver.py` — Numbered `#N` `ElementTable`, bounded walk (`3000`/`60000`/`40`), dialog context, `Cf` normalization, password masking, `±1 px` `stale_target` re-location, `IUIAutomation2` 2 s timeouts, and pattern-first UIA execution.
+- `input_bg.py` — Non-intrusive `PostMessageW` input, child-editor resolution (`RealGetWindowClassW`, `RichEditD2DPT`), password fail-closed checks, and `verify_typed` readback.
+- `input_drive.py` — Tagged `SendInput`, 1-char / 15 ms paced typing, `VkKeyScanExW` layout lookup, modifier guard, held key/button cleanup, `TypingWatch`, `scroll`, and `drag`.
+- `capture.py` (`ScreenCapture`) — Pre/post-grab password-manager blackout, long-edge fit (`1280px` max), and 3-stage `ChangeGate`.
+- `clipboard.py` — Standalone Windows clipboard get/set helpers.
+- `app_locator.py` (`AppLocator`) — Resolves executables, UWP apps, and Start Menu entries (`Get-StartApps`).
+- `system_tools.py` — Implements `read_file`, guarded `write_file`, and guarded PowerShell `run_command`.
 
 ### Rules
 
 | Rule | What must stay true |
 | --- | --- |
-| **AUTO-1** | All automation stays pure Python in a single process (no AutoHotkey daemon). |
+| **AUTO-1** | All automation stays pure Python in a single process. |
 | **AUTO-2** | Web searches and URLs open in the user's real default browser via `open_url`. |
 | **AUTO-3** | Errors return structured dictionaries or raise typed errors handled gracefully without crashing Qt. |
 
@@ -167,11 +177,13 @@ Every LLM-callable tool is defined inside `src/capabilities/` using `Capability`
 
 **Code and tests.** [src/capabilities/](src/capabilities/), [src/capabilities/README.md](src/capabilities/README.md). Tests: [test_capabilities.py](tests/test_capabilities.py).
 
-## Session Memory and transcripts
+## Session Memory, App Notes, and transcripts
 
 Conversations auto-save as Markdown transcripts in `conversations/chat_*.md`. On New Chat or app exit, `MemoryManager` distills durable user facts and preferences into `conversations/Memory.md` (`Session Memory`), which is injected into `build_system_prompt()` when populated.
 
-**Code and tests.** [transcript.py](src/agent/transcript.py), [memory_manager.py](src/agent/memory_manager.py). Tests: [test_memory_manager.py](tests/test_memory_manager.py).
+Short per-app instructions (`App Notes`) live in `conversations/app-notes.json` (max `10` apps, `5` notes per app, `200` chars per line), managed via the `app_notes` capability with Windows-safe `msvcrt.locking`, atomic writes, UTF-8 BOM handling, and `plain_note()` prompt-marker stripping. Notes are injected only when the matching app is the active foreground window.
+
+**Code and tests.** [transcript.py](src/agent/transcript.py), [memory_manager.py](src/agent/memory_manager.py), [app_notes.py](src/agent/app_notes.py). Tests: [test_memory_manager.py](tests/test_memory_manager.py), [test_app_notes.py](tests/test_app_notes.py).
 
 ## Providers and LLM client
 

@@ -15,9 +15,9 @@ If you find a `Guarded Action` bypass, unintended data exposure, or credential l
 | --- | --- |
 | **Voice input (STT)** | **Nothing leaves your computer.** `faster-whisper`, Silero VAD, and WebRTC AEC3 run locally on 16 kHz microphone audio. |
 | **Stop phrases** | Recognized locally before any LLM call. |
-| **LLM requests (Groq / OpenRouter / Gemini API)** | User text/transcript, compacted recent conversation (`MAX_CONTEXT_TURNS = 6`), `Session Memory` (`conversations/Memory.md` if populated), tool results, and on-demand `capture_screen` JPEG screenshots (`1280px` max) for the active `Turn`. |
+| **LLM requests (Groq / OpenRouter / Gemini API)** | User text/transcript, compacted recent conversation (`MAX_CONTEXT_TURNS = 6`), `Session Memory` (`conversations/Memory.md` if populated), tool results (password fields masked to role + rect with zero name/value), and on-demand `capture_screen` JPEG screenshots (`1280px` max, with known password-manager windows blacked out pre/post-grab) for the active `Turn`. |
 | **TTS output (`edge-tts`)** | Assistant reply text is sent to Microsoft Edge's TTS service to synthesize spoken audio. |
-| **Desktop & browser tools** | Run locally in pure Python (`uiautomation`, Win32 `SendInput`, `open_url` in your default browser). |
+| **Desktop & browser tools** | Run locally in pure Python (`uiautomation`, Win32 `PostMessageW`/`SendInput` tagged with `OUR_TAG`, listen-only `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `Esc×2` kill switch, `open_url` in your default browser). |
 | **Transcripts & Memory** | Saved locally in `conversations/chat_*.md` and `conversations/Memory.md`. Never uploaded by Notch except when distilled via your configured LLM provider. |
 
 ## Guarded Action safety model

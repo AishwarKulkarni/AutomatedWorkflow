@@ -1,0 +1,48 @@
+name: Bug report
+description: Report broken behavior in Notch on Windows
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Keep API keys, personal screenshots, and private transcripts out of bug reports.
+  - type: input
+    id: environment
+    attributes:
+      label: Windows & Python version
+      placeholder: Windows 11 23H2, Python 3.13
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - UI / Floating Notch
+        - Voice (STT / VAD / AEC3 / TTS)
+        - Agent / ReAct Loop
+        - Capabilities / Desktop Automation
+        - Guarded Action Approval
+        - Provider / LLMClient
+        - Memory / Transcripts
+        - Packaging / Installer
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use synthetic inputs where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or error (sanitized)
+      render: text

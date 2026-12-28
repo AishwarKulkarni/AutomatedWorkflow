@@ -1,4 +1,4 @@
-from ui.atoms import ActionButton, MicButton, StatusLabel, WaveWidget
+from ui.atoms import ActionButton, EyeExpression, MicButton, PixelEyesWidget
 from ui.molecules import ApprovalBar, ChatInputBar, ChatTranscript, NotchHeader, render_transcript_html
 from ui.organisms import ChatPanel, SettingsPanel
 from ui.templates import NotchShell
@@ -57,13 +57,14 @@ def test_organisms_and_shell_template_operate_independently(qapp, monkeypatch):
         assert isinstance(shell.header, NotchHeader)
         assert isinstance(shell.chat_page, ChatPanel)
         assert isinstance(shell.settings_page, SettingsPanel)
-        assert isinstance(shell.status_label, StatusLabel)
-        assert isinstance(shell.wave_widget, WaveWidget)
+        assert isinstance(shell.eyes_widget, PixelEyesWidget)
         assert isinstance(shell.approve_btn, ActionButton)
 
         assert shell.expanded is False
+        assert shell.eyes_widget.isHidden() is False
         shell.expand()
         assert shell.expanded is True
+        assert shell.eyes_widget.isHidden() is True
         assert shell.pages.isHidden() is False
 
         applied = []
@@ -74,6 +75,45 @@ def test_organisms_and_shell_template_operate_independently(qapp, monkeypatch):
 
         shell.collapse()
         assert shell.expanded is False
+        assert shell.eyes_widget.isHidden() is False
         assert shell.pages.isHidden() is True
     finally:
         shell.close()
+
+
+def test_pixel_eyes_atom_renders_all_expressions_and_blinks(qapp):
+    eyes = PixelEyesWidget()
+    try:
+        eyes.show()
+        for expr in EyeExpression:
+            eyes.set_state(expr, "idle", animate=False)
+            assert eyes.expression == expr
+            assert not eyes.grab().isNull()
+
+        eyes.set_state(EyeExpression.NEUTRAL, "idle", animate=True)
+        eyes.trigger_blink()
+        assert eyes._blinking is True
+        eyes._tick_animation()
+        assert not eyes.grab().isNull()
+
+        eyes._enter_sleepy_idle()
+        assert eyes.is_sleeping is True
+        assert eyes.expression == EyeExpression.SLEEPY
+
+        eyes.look_at_point(1400, 600, hold_ms=1000, source="target")
+        assert eyes.is_sleeping is True
+        eyes.poke()
+        assert eyes.is_sleeping is False
+        assert eyes.expression == EyeExpression.NEUTRAL
+
+        eyes.look_at_point(1400, 600, hold_ms=1000, source="target")
+        for _ in range(8):
+            eyes._tick_animation()
+        assert eyes._cur_gaze_dx != 0.0 or eyes._cur_gaze_dy != 0.0
+
+        eyes._release_gaze_hold()
+        eyes._step_idle_gaze()
+        assert (eyes._target_gaze_dx, eyes._target_gaze_dy) != (0.0, 0.0) or eyes._gaze_mode == "auto"
+    finally:
+        eyes.set_active(False)
+        eyes.close()

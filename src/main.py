@@ -2,6 +2,12 @@ import logging
 import os
 import sys
 from dotenv import load_dotenv
+# Must load before PyQt6 to avoid a Windows DLL access violation when
+# faster_whisper later imports onnxruntime.
+try:
+    import onnxruntime  # noqa: F401
+except ImportError:
+    pass
 from PyQt6.QtWidgets import QApplication
 from ui.ui import Notch
 

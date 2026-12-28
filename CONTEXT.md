@@ -15,7 +15,7 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 │                      Notch UI                          │
 │   (PyQt6 Dynamic Island / Collapsible Floating Notch)  │
 │   • Global Hotkeys: Ctrl+Space (Toggle), ` (Mic On/Off)  │
-│   • Collapsed pill: 1-word status or audio WaveWidget  │
+│   • Collapsed pill: expressive PixelEyesWidget states   │
 │   • Expanded view: chat, textfield status, approvals   │
 └──────────────┬──────────────────────────┬──────────────┘
                │                          │
@@ -57,8 +57,11 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 ### Root
 - `.env`: API keys (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`), initial models (`GROQ_MODEL`, `OPENROUTER_MODEL`, `GEMINI_MODEL`), optional `GEMINI_REASONING_EFFORT`, `NOTCH_DISABLED_CAPABILITIES`, `NOTCH_LOG_LEVEL`, `NOTCH_TIMING`.
 - `requirements.txt`: `PyQt6`, `requests`, `python-dotenv`, `keyboard`, `pytest`, `faster-whisper`, `sounddevice`, `numpy`, `scipy`, `edge-tts`, `Pillow`, `pywebrtc-audio`, `uiautomation`.
+- `README.md`, `PRODUCT.md`, `DESIGN.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ROADMAP.md`, `GOVERNANCE.md`, `CLAUDE.md`, `GEMINI.md`: Project, product, design, contributor, security, roadmap, and governance docs (plus agent instruction shims).
+- `design/`: Atomic Design documentation (`COMPONENTS.md`, `FLOWS.md`, `SCREENS.md`, `tokens.json`).
+- `docs/`: Guides (`commands.md`, `providers.md`, `local.md`, `cli.md`) and Architecture Decision Records in `docs/adr/` (`0001-open-react-jarvis-over-gated-planner.md`, `0002-pure-python-desktop-and-real-browser-automation.md`).
+- `.github/`: Copilot instructions, PR template, and issue templates (`bug.yml`, `proposal.yml`, `config.yml`).
 - `GLOSSARY.md`: Core domain vocabulary (`Turn`, `Guarded Action`, `Session Memory`).
-- `docs/adr/`: Architecture Decision Records (`0001-open-react-jarvis-over-gated-planner.md`, `0002-pure-python-desktop-and-real-browser-automation.md`).
 - `conversations/`: Auto-saved chat transcripts (`chat_*.md`) and `Memory.md`.
 
 ### `src/`
@@ -66,7 +69,7 @@ Notch combines natural voice interaction (Speech-to-Text via `faster-whisper` wi
 - `main.py`: Loads `.env`, configures logging, starts `QApplication` and `Notch`.
 - `ui/` (**Atomic Design Hierarchy**):
   - `tokens.py`: Design tokens (`BG`, `BORDER`, `TEXT`, `MUTED`, `ACCENT`, `ERROR_COLOR`, `FONT`, dimensions), QSS style builders, and UI text utilities (`strip_emojis`, `is_stop_phrase`).
-  - `atoms/`: Smallest indivisible widgets (`WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`).
+  - `atoms/`: Smallest indivisible widgets (`PixelEyesWidget`, `WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`).
   - `molecules/`: Functional widget groups (`NotchHeader`, `ApprovalBar`, `ChatInputBar`, `ChatTranscript` + `render_transcript_html`).
   - `organisms/`: Complete feature panels (`ChatPanel`, `SettingsPanel`).
   - `templates/`: Floating Dynamic Island window shell (`NotchShell` — frameless geometry, animations, focus, `QStackedWidget` navigation).

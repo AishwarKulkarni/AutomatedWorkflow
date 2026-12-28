@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QTimer, Qt
-from PyQt6.QtGui import QColor, QKeyEvent
+from PyQt6.QtGui import QCloseEvent, QColor, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -16,18 +16,19 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui.atoms import EyeExpression
 from ui.molecules import NotchHeader
 from ui.organisms import ChatPanel, SettingsPanel
 from ui.tokens import (
-    ACCENT,
-    COLLAPSED_ACTIVE_WIDTH,
     COLLAPSED_HEIGHT,
     COLLAPSED_IDLE_WIDTH,
     EXPANDED_SIZE,
+    EYES_COLOR,
     INPUT_PLACEHOLDER,
     NOTCH_TOP_MARGIN,
     build_panel_style,
     collapsed_radius,
+    reduced_motion_enabled,
     strip_emojis,
 )
 from utils.utils import _steal_windows_focus
@@ -47,6 +48,8 @@ class NotchShell(QMainWindow):
         self._collapsed_status = ""
         self._expanded_status = ""
         self._tts_active = False
+        self._agent_state = "idle"
+        self._reduced_motion = reduced_motion_enabled()
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -93,8 +96,7 @@ class NotchShell(QMainWindow):
 
         # Compatibility aliases for direct widget access by coordinator/tests
         self.notch_label = self.header.notch_label
-        self.status_label = self.header.status_label
-        self.wave_widget = self.header.wave_widget
+        self.eyes_widget = self.header.eyes_widget
         self.new_chat_btn = self.header.new_chat_btn
         self.settings_btn = self.header.settings_btn
 
@@ -112,6 +114,8 @@ class NotchShell(QMainWindow):
         self.settings_hint = self.settings_page.settings_hint
         self.apply_settings_btn = self.settings_page.apply_settings_btn
 
+        self._sync_eyes()
+
     # ---- Activity indicators (overridden/queried via hooks) ------------
     def _is_mic_enabled(self) -> bool:
         return False
@@ -121,6 +125,15 @@ class NotchShell(QMainWindow):
 
     def _render(self) -> None:
         pass
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self.eyes_widget.set_reduced_motion(self._reduced_motion)
+
+    def set_agent_state(self, state: str) -> None:
+        self._agent_state = state
+        if not self.expanded:
+            self.eyes_widget.set_agent_state(state, animate=not self._reduced_motion)
 
     # ---- Geometry & animation ------------------------------------------
     def _screen_geometry(self) -> QRect | None:
@@ -140,6 +153,9 @@ class NotchShell(QMainWindow):
         if hasattr(self, "anim") and self.anim.state() == QPropertyAnimation.State.Running:
             self.anim.stop()
         target = QRect((screen.width() - w) // 2, NOTCH_TOP_MARGIN, w, h)
+        if self._reduced_motion:
+            self.setGeometry(target)
+            return
         self.anim = QPropertyAnimation(self, b"geometry")
         self.anim.setDuration(300)
         self.anim.setStartValue(self.geometry())
@@ -165,8 +181,10 @@ class NotchShell(QMainWindow):
 
     def expand(self) -> None:
         self.expanded = True
+        if self._agent_state in ("done", "error"):
+            self._agent_state = "idle"
         self.header.set_expanded(True)
-        self._sync_activity_indicator()
+        self._sync_eyes()
         self._update_panel_style(22)
         self._panel_layout.setContentsMargins(16, 12, 16, 16)
         self.pages.show()
@@ -177,12 +195,12 @@ class NotchShell(QMainWindow):
 
     def collapse(self) -> None:
         self.expanded = False
-        self._sync_activity_indicator()
         self._update_panel_style(collapsed_radius())
         self._panel_layout.setContentsMargins(16, 3, 16, 3)
         self.pages.hide()
         self.pages.setCurrentWidget(self.chat_page)
         self.header.set_expanded(False)
+        self._sync_eyes()
         self._update_collapsed_state()
 
     def _show_chat(self) -> None:
@@ -191,49 +209,33 @@ class NotchShell(QMainWindow):
 
     def _update_collapsed_state(self, animated: bool = True) -> None:
         if self.expanded:
-            self.status_label.hide()
             return
 
-        if self._collapsed_status:
-            self.status_label.setText(self._collapsed_status)
-            self.status_label.show()
-        else:
-            self.status_label.setText("")
-            self.status_label.hide()
-
-        self._sync_activity_indicator()
-        is_active = bool(self._collapsed_status) or (
-            hasattr(self, "wave_widget") and not self.wave_widget.isHidden()
-        )
-        w = COLLAPSED_ACTIVE_WIDTH if is_active else COLLAPSED_IDLE_WIDTH
-        if is_active and self._collapsed_status:
-            text_w = max(
-                self.status_label.fontMetrics().horizontalAdvance(self._collapsed_status),
-                self.status_label.sizeHint().width(),
-            )
-            w = max(w, text_w + 60)
-
+        self._sync_eyes()
+        w = COLLAPSED_IDLE_WIDTH
         current = self.geometry()
         if current.width() == w and current.height() == COLLAPSED_HEIGHT:
             return
-        if animated:
+        if animated and not self._reduced_motion:
             self._animate(w, COLLAPSED_HEIGHT)
         else:
             self._place(w, COLLAPSED_HEIGHT)
 
-    def _sync_activity_indicator(self) -> None:
-        if not hasattr(self, "wave_widget"):
-            return
+    def _sync_eyes(self) -> None:
         if self.expanded:
-            self.wave_widget.stop()
+            self.eyes_widget.set_active(False)
+            self.eyes_widget.hide()
             return
-        if self._tts_active:
-            self.wave_widget.start(color=ACCENT, animated=True)
-        elif self._is_mic_enabled() and not self._collapsed_status:
-            is_speaking = self._mic_state() == "listening"
-            self.wave_widget.start(color="#FFFFFF", animated=is_speaking)
+        if self._tts_active and self._agent_state not in ("approval", "error"):
+            self.eyes_widget.set_color(EYES_COLOR)
+            self.eyes_widget.set_state(EyeExpression.NEUTRAL, "speak", animate=not self._reduced_motion)
         else:
-            self.wave_widget.stop()
+            self.eyes_widget.set_agent_state(self._agent_state, animate=not self._reduced_motion)
+        self.eyes_widget.show()
+        self.eyes_widget.set_active(True)
+
+    def _sync_activity_indicator(self) -> None:
+        self._sync_eyes()
 
     def _apply_status(self, expanded_text: str, collapsed_word: str) -> None:
         self._expanded_status = strip_emojis(expanded_text)
@@ -242,10 +244,25 @@ class NotchShell(QMainWindow):
             self.input.setPlaceholderText(self._expanded_status)
         else:
             self.input.setPlaceholderText(INPUT_PLACEHOLDER)
-
-        if hasattr(self, "wave_widget") and self._collapsed_status:
-            self.wave_widget.stop()
         self._update_collapsed_state()
+
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+        if (
+            a0 is not None
+            and a0.button() == Qt.MouseButton.LeftButton
+            and not self.expanded
+        ):
+            self.eyes_widget.poke()
+            a0.accept()
+            return
+        super().mousePressEvent(a0)
+
+    def mouseDoubleClickEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
+            self.toggle()
+            a0.accept()
+            return
+        super().mouseDoubleClickEvent(a0)
 
     def keyPressEvent(self, a0: QKeyEvent | None) -> None:
         if a0 is not None and a0.key() == Qt.Key.Key_Escape and self.expanded:
@@ -255,3 +272,7 @@ class NotchShell(QMainWindow):
                 self.collapse()
         else:
             super().keyPressEvent(a0)
+
+    def closeEvent(self, a0: QCloseEvent | None) -> None:
+        self.eyes_widget.set_active(False)
+        super().closeEvent(a0)

@@ -2,7 +2,7 @@
 
 This file provides rules and architectural conventions for AI agents and developers working on the **Notch Desktop Automation Assistant** codebase.
 
-For an architectural breakdown and technology stack reference, see [CONTEXT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTEXT.md), and for canonical terms see [GLOSSARY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/GLOSSARY.md).
+For an architectural breakdown and technology stack reference, see [CONTEXT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTEXT.md), and for canonical terms see [GLOSSARY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/GLOSSARY.md). For feature rules, UI standards, security, and contribution workflows, see [PRODUCT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/PRODUCT.md), [DESIGN.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/DESIGN.md), [SECURITY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/SECURITY.md), [CONTRIBUTING.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTRIBUTING.md), and [ROADMAP.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/ROADMAP.md).
 
 ---
 
@@ -11,7 +11,7 @@ For an architectural breakdown and technology stack reference, see [CONTEXT.md](
 1. **Simple ReAct Jarvis Architecture:** Notch uses a single-model ReAct loop (`AgentManager`) with direct pure-Python tools (`DesktopAutomation`, `DesktopPerception`, `system_tools`) — no AutoHotkey IPC, no static app-guide gates, and no formal multi-step planner state machine.
 2. **Guarded Action Safety:** `run_command` and `write_file` must always pause as `Guarded Action`s until explicitly approved by the user. GUI actions with external/destructive impact are confirmed conversationally.
 3. **TTS-Friendly Spoken Output:** LLM replies are spoken aloud by `edge-tts`. Keep agent prompts instructing plain spoken text with no markdown formatting (no asterisks, bullets, tables, or code fences).
-4. **UI Status Discipline:** In expanded mode, live status appears only inside the input textfield placeholder (with inline Approve/Cancel buttons during a `Guarded Action` pause). In collapsed mode, `status_label` displays only a single activity word (`Thinking`, `Clicking`, `Looking`, `Waiting`, etc.).
+4. **UI Status Discipline:** In expanded mode, live status appears only inside the input textfield placeholder (with inline Approve/Cancel buttons during a `Guarded Action` pause). In collapsed mode, `PixelEyesWidget` expresses the active state (`idle`, `sleep`, `listen`, `think`, `scan`, `approval`, `done`, `error`) and speaking animation.
 
 ---
 
@@ -20,7 +20,7 @@ For an architectural breakdown and technology stack reference, see [CONTEXT.md](
 ### Atomic Design UI (`src/ui/`)
 All UI code must strictly follow the Atomic Design hierarchy. Never collapse widgets, design tokens, and orchestration back into a monolithic `ui.py`:
 - **`tokens.py`:** Colors, typography, dimensions, QSS builders, and pure UI text helpers (`strip_emojis`, `is_stop_phrase`). No Qt widgets.
-- **`atoms/`:** Smallest indivisible widgets (`WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`). Must import only from `PyQt6` and `ui.tokens`.
+- **`atoms/`:** Smallest indivisible widgets (`PixelEyesWidget`, `WaveWidget`, `IconButton`, `ActionButton`, `MicButton`, `BrandLabel`, `StatusLabel`, `ErrorLabel`, `SectionTitleLabel`, `HintLabel`, `ChatLineEdit`, `EditableModelComboBox`). Must import only from `PyQt6` and `ui.tokens`.
 - **`molecules/`:** Functional groups of atoms (`NotchHeader`, `ApprovalBar`, `ChatInputBar`, `ChatTranscript`). Communicate outward via `pyqtSignal`s and pure methods.
 - **`organisms/`:** Full feature panels (`ChatPanel`, `SettingsPanel`) composed from molecules and atoms. Must not directly instantiate or couple to `AgentManager`, `VoiceTranscriber`, `TTSManager`, or `HotkeyThread` (receive callbacks/signals instead).
 - **`templates/`:** Window shell & layout/animation container (`NotchShell`) handling frameless geometry, animations, focus, and stacked page navigation.
@@ -49,5 +49,16 @@ All LLM-callable tools and Notch capabilities must live in `src/capabilities/` s
 
 ## 4. Documentation Maintenance Rule
 
-Whenever you change features, dependencies, tools, or architectural boundaries:
-- **Always update [CONTEXT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTEXT.md)** (and [GLOSSARY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/GLOSSARY.md) if domain terms change).
+Whenever you change features, dependencies, tools, UI, providers, security behavior, or architectural boundaries, **update every affected doc in the same change** (do not leave docs stale):
+
+| If your change touches… | Also update (when affected) |
+| --- | --- |
+| Features, behavioral rules, or code/test layout | [PRODUCT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/PRODUCT.md), [CONTEXT.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTEXT.md), [README.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/README.md) |
+| Domain terminology | [GLOSSARY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/GLOSSARY.md) |
+| UI tokens, widgets, layouts, or user flows | [DESIGN.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/DESIGN.md), [design/tokens.json](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/design/tokens.json), [design/COMPONENTS.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/design/COMPONENTS.md), [design/FLOWS.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/design/FLOWS.md), [design/SCREENS.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/design/SCREENS.md) |
+| Capabilities, tools, hotkeys, or stop phrases | [docs/commands.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/docs/commands.md), [src/capabilities/README.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/src/capabilities/README.md) |
+| LLM providers, models, or `.env` variables | [docs/providers.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/docs/providers.md), [SECURITY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/SECURITY.md) |
+| Local voice pipeline, automation, or storage | [docs/local.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/docs/local.md) |
+| `Guarded Action`s, permissions, data leaving the device, or key handling | [SECURITY.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/SECURITY.md) |
+| CLI, tests, or Windows packaging | [docs/cli.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/docs/cli.md), [CONTRIBUTING.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/CONTRIBUTING.md) |
+| Priorities or major architecture decisions | [ROADMAP.md](file:///c:/Flutter%20Drive/Personal%20Workspace/AutomatedWorkflow/ROADMAP.md), `docs/adr/` |

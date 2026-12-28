@@ -1,0 +1,24 @@
+name: Feature or capability proposal
+description: Suggest an improvement or a new plug-and-play capability for Notch
+title: "[FEATURE] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow or gap today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Note whether this fits as a standalone module in src/capabilities/ and whether it should be guarded=True.
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety & privacy impact
+      description: Does it mutate files, run shell commands, or send data off-device?

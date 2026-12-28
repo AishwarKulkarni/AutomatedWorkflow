@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 
 BG = "#151517"
@@ -11,14 +12,33 @@ TEXT = "#E0E0E0"
 MUTED = "#7A7A7D"
 ACCENT = "#00FF7F"
 ERROR_COLOR = "#FF453A"
+EYES_COLOR = "#36E4FF"
+ICE = "#D9F8FF"
+OK = "#4ADE80"
+WARN = "#FBBF24"
+STOP = "#FF5C57"
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif"
 
 COLLAPSED_IDLE_WIDTH = 170
 COLLAPSED_ACTIVE_WIDTH = 180
 COLLAPSED_HEIGHT = 60
+EYES_SIZE = (88, 26)
+EYES_DONE_REVERT_MS = 1200
+EYES_ERROR_REVERT_MS = 2000
 EXPANDED_SIZE = (460, 520)
 NOTCH_TOP_MARGIN = 4
 INPUT_PLACEHOLDER = "Ask me anything..."
+
+AGENT_EYE_COLOR_MAP: dict[str, str] = {
+    "idle": EYES_COLOR,
+    "sleep": EYES_COLOR,
+    "listen": ICE,
+    "think": EYES_COLOR,
+    "scan": EYES_COLOR,
+    "approval": WARN,
+    "done": OK,
+    "error": STOP,
+}
 
 STOP_PHRASES = frozenset({
     "stop", "cancel", "never mind", "nevermind", "shut up",
@@ -29,6 +49,25 @@ STOP_PHRASES = frozenset({
 
 def collapsed_radius() -> int:
     return max(2, (COLLAPSED_HEIGHT - 28) // 2)
+
+
+def reduced_motion_enabled() -> bool:
+    """Check Windows 'Show animations' preference; defaults to False off-Windows."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        spi_get_client_area_animation = 0x1042
+        enabled = ctypes.c_int(1)
+        ok = ctypes.windll.user32.SystemParametersInfoW(
+            spi_get_client_area_animation, 0, ctypes.byref(enabled), 0
+        )
+        if ok:
+            return not bool(enabled.value)
+    except Exception:
+        return False
+    return False
 
 
 def build_ptt_button_style(active: bool = False) -> str:

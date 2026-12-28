@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QApplication
 from agent.agent import AgentManager
 from agent.llm_client import LLMClient
 from agent.providers import PROVIDERS
-from ui.atoms import WaveWidget
+from ui.atoms import EyeExpression, WaveWidget
 from ui.templates import NotchShell
 from ui.tokens import (
     ACCENT,
@@ -22,6 +22,7 @@ from ui.tokens import (
     COLLAPSED_IDLE_WIDTH,
     ERROR_COLOR,
     EXPANDED_SIZE,
+    EYES_DONE_REVERT_MS,
     FONT,
     INPUT_PLACEHOLDER,
     MUTED,
@@ -36,6 +37,24 @@ from voice.transcriber import VoiceTranscriber
 from voice.tts import TTSManager
 
 logger = logging.getLogger(__name__)
+
+_SCAN_STATUS_WORDS = frozenset({
+    "looking", "scanning", "reading", "capturing", "screenshot", "ocr",
+    "checking", "inspecting", "finding", "searching", "observing", "viewing",
+})
+_APPROVAL_STATUS_WORDS = frozenset({"waiting", "approval", "confirm", "confirming"})
+_DONE_STATUS_WORDS = frozenset({"done", "completed", "complete", "finished"})
+
+
+def _eye_state_for_status(collapsed_word: str) -> str:
+    word = (collapsed_word or "").strip().split(" ")[0].lower()
+    if word in _DONE_STATUS_WORDS:
+        return "done"
+    if word in _APPROVAL_STATUS_WORDS:
+        return "approval"
+    if word in _SCAN_STATUS_WORDS:
+        return "scan"
+    return "think"
 
 
 class Notch(NotchShell):
@@ -187,11 +206,21 @@ class Notch(NotchShell):
         self.input.setText(text)
         self.send()
 
+    def _idle_eye_state(self) -> str:
+        if self.agent.has_pending_approval():
+            return "approval"
+        if self._is_mic_enabled() and self._mic_state() == "listening":
+            return "listen"
+        return "idle"
+
     def _on_voice_status(self, status: str) -> None:
         if status in ("Audio Error", "Error loading model"):
             self.chat_page.show_error(status)
+            self.set_agent_state("error")
         elif status == "Ready" and self.error_label.text() in ("Audio Error", "Error loading model"):
             self.chat_page.clear_error()
+            if not self.agent.isRunning() and not self._status_dismiss_timer.isActive():
+                self.set_agent_state(self._idle_eye_state())
         self._update_ptt_button_style()
         self._sync_mic_status_label()
         self._sync_activity_indicator()
@@ -201,20 +230,15 @@ class Notch(NotchShell):
         if self._tts_active:
             self._status_dismiss_timer.stop()
             self._collapsed_status = ""
-            self.status_label.setText("")
-            self.status_label.hide()
             return
         if not self.agent.isRunning() and not self._status_dismiss_timer.isActive() and not self.agent.has_pending_approval():
             self._collapsed_status = ""
-            self.status_label.setText("")
-            self.status_label.hide()
+            self.set_agent_state(self._idle_eye_state())
 
     def _on_tts_started(self) -> None:
         self._tts_active = True
         self._status_dismiss_timer.stop()
         self._collapsed_status = ""
-        self.status_label.setText("")
-        self.status_label.hide()
         self._sync_activity_indicator()
         self._update_collapsed_state()
 
@@ -254,8 +278,11 @@ class Notch(NotchShell):
     def _on_approval_requested(self, payload: dict) -> None:
         if not payload:
             self.approval_bar.clear_request()
+            if not self.agent.isRunning() and not self._status_dismiss_timer.isActive():
+                self.set_agent_state(self._idle_eye_state())
             return
         self.approval_bar.show_request(str(payload.get("summary") or "Confirm this action"))
+        self.set_agent_state("approval")
 
     def _resolve_approval(self, approved: bool) -> None:
         if self.agent.isRunning():
@@ -266,6 +293,7 @@ class Notch(NotchShell):
         self.input.setDisabled(True)
         status = ("Running approved action...", "Running") if approved else ("Cancelling...", "Cancelling")
         self._apply_status(*status)
+        self.set_agent_state("think" if approved else "idle")
         self.agent.submit_approval(approved)
         self.agent.is_cancelled = False
         self.agent.start()
@@ -282,6 +310,7 @@ class Notch(NotchShell):
         self.input.clear()
         self.input.setDisabled(True)
         self._apply_status("Thinking...", "Thinking")
+        self.set_agent_state("think")
 
         if self.agent.isRunning():
             self.agent.is_cancelled = True
@@ -321,30 +350,31 @@ class Notch(NotchShell):
             return
         clean_expanded = strip_emojis(expanded_text)
         clean_collapsed = strip_emojis(collapsed_word)
-        if clean_collapsed.lower() in ("done", "completed", "complete", "finished"):
+        if clean_collapsed.lower() in _DONE_STATUS_WORDS:
             self._transition_status_done(clean_collapsed)
             return
         self._status_dismiss_timer.stop()
         self._apply_status(clean_expanded, clean_collapsed)
+        self.set_agent_state(_eye_state_for_status(clean_collapsed))
 
     def _transition_status_done(self, word: str = "Done") -> None:
         clean = strip_emojis(word) or "Done"
         self._apply_status(clean, clean)
+        self.set_agent_state("done")
         self._status_dismiss_timer.stop()
-        self._status_dismiss_timer.start(1200)
+        self._status_dismiss_timer.start(EYES_DONE_REVERT_MS)
 
     def _dismiss_status(self) -> None:
         self._status_dismiss_timer.stop()
         self._expanded_status = ""
         self._collapsed_status = ""
-        self.status_label.setText("")
-        self.status_label.hide()
         if self.input.isEnabled():
             self.input.setPlaceholderText(INPUT_PLACEHOLDER)
+        self.set_agent_state(self._idle_eye_state())
         self._sync_activity_indicator()
         self._update_collapsed_state()
 
-    def _on_done(self, success: bool = True) -> None:
+    def _on_done(self, success: bool = True, *, eye_state: str | None = None) -> None:
         self.input.setDisabled(False)
         tts_content = ""
         if self.agent.history and self.agent.history[-1]["role"] == "assistant":
@@ -352,8 +382,11 @@ class Notch(NotchShell):
 
         if self.agent.has_pending_approval():
             self._apply_status("Waiting for approval...", "Waiting")
+            self.set_agent_state("approval")
+        elif eye_state == "error":
+            self.set_agent_state("error")
         elif success:
-            if self._is_mic_enabled():
+            if self._is_mic_enabled() and self._mic_state() == "listening":
                 self._dismiss_status()
             else:
                 self._transition_status_done("Done")
@@ -368,9 +401,13 @@ class Notch(NotchShell):
 
     def _on_error(self, msg: str) -> None:
         logger.error("Agent error: %s", msg)
-        self._dismiss_status()
+        self._status_dismiss_timer.stop()
+        self._expanded_status = ""
+        self._collapsed_status = ""
+        if self.input.isEnabled():
+            self.input.setPlaceholderText(INPUT_PLACEHOLDER)
         self.chat_page.show_error(msg)
-        self._on_done(success=False)
+        self._on_done(success=False, eye_state="error")
 
     def _on_incomplete(self) -> None:
         self._on_done(success=False)
@@ -409,6 +446,7 @@ __all__ = [
     "COLLAPSED_IDLE_WIDTH",
     "ERROR_COLOR",
     "EXPANDED_SIZE",
+    "EyeExpression",
     "FONT",
     "INPUT_PLACEHOLDER",
     "MUTED",
